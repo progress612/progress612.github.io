@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GT EDU · 科学应试结构化真题看板</title>
+  <script>
+    if (!location.pathname.endsWith('/') && !location.pathname.endsWith('.html')) {
+      location.replace(location.pathname + '/' + location.search + location.hash);
+    }
+  </script>
+  <link rel="preconnect" href="https://cdn.bootcdn.net" crossorigin />
+  <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/lxgw-wenkai-screen-webfont/1.7.0/style.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app-shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <a class="back-link" href="/" title="回到个人网站首页">← 返回第五境界</a>
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">🎯</span>
+          <div>
+            <h1>GT EDU · 科学应试结构化真题看板</h1>
+            <p class="brand-sub" id="subject-caption">正在初始化双科目结构化数据...</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="seg-switch" role="tablist" aria-label="切换考试科目">
+          <button type="button" class="seg-btn active" data-subject="gk">📐 高考数学（十年百卷）</button>
+          <button type="button" class="seg-btn" data-subject="cpa">📊 CPA 会计（真题+教材例题）</button>
+        </div>
+        <div class="backup-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-export-progress" title="将浏览器本地做题状态导出为 JSON 备份">💾 导出进度</button>
+          <label class="btn btn-ghost btn-sm file-btn" title="从 JSON 文件恢复做题状态">
+            📂 导入进度
+            <input type="file" id="input-import-progress" accept=".json,application/json" hidden />
+          </label>
+        </div>
+      </div>
+    </header>
+
+    <main class="main-container">
+      <div id="loading-banner" class="loading-banner">
+        <div class="spinner"></div>
+        <span>正在加载结构化题库与分类索引，请稍候...</span>
+      </div>
+      <div id="gk-root" class="subject-root" hidden></div>
+      <div id="cpa-root" class="subject-root" hidden></div>
+    </main>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="原题高清大图预览">
+    <div class="lightbox-backdrop"></div>
+    <div class="lightbox-panel">
+      <div class="lightbox-header">
+        <span id="lightbox-title" class="lightbox-title">原题预览</span>
+        <button type="button" id="lightbox-close" class="btn btn-ghost btn-sm">✕ 关闭 (ESC)</button>
+      </div>
+      <div class="lightbox-body">
+        <img id="lightbox-img" src="" alt="原题高清大图" />
+      </div>
+    </div>
+  </div>
+
+  <div id="print-sheet" class="print-sheet" aria-hidden="true"></div>
+
+  <script>
+    (function loadEChartsAndBoot() {
+      var cdns = [
+        'https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js',
+        'https://cdn.bootcdn.net/ajax/libs/echarts/5.5.1/echarts.min.js',
+        'https://unpkg.com/echarts@5.5.1/dist/echarts.min.js'
+      ];
+      var idx = 0;
+      function bootApp() {
+        var s = document.createElement('script');
+        s.src = './app.js';
+        document.body.appendChild(s);
+      }
+      function tryNext() {
+        if (window.echarts) { bootApp(); return; }
+        if (idx >= cdns.length) {
+          var lb = document.getElementById('loading-banner');
+          if (lb) lb.innerHTML = '<span style="color:#b91c1c">图表引擎 ECharts 加载失败，请检查网络连接后刷新重试。</span>';
+          return;
+        }
+        var sc = document.createElement('script');
+        sc.src = cdns[idx++];
+        sc.onload = bootApp;
+        sc.onerror = tryNext;
+        document.body.appendChild(sc);
+      }
+      tryNext();
+    })();
+  </script>
+</body>
+</html>
