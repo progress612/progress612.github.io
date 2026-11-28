@@ -1,0 +1,188 @@
+/**
+ * [CUSTOM CSS] Isolated Custom Overrides for CleanWhite Theme
+ *
+ * Loaded via hugo.toml [params].custom_css — zero edits to upstream theme CSS.
+ */
+
+/* ==========================================================================
+   [CUSTOM SECTION 1] Homepage Top Cover Card (上封面下标题摘要)
+   ========================================================================== */
+.post-preview {
+    padding-bottom: 6px;
+}
+
+.post-container .post-cover-wrapper {
+    width: 100%;
+    aspect-ratio: 21 / 9;
+    height: 210px;
+    max-height: 210px;
+    overflow: hidden;
+    border-radius: 10px;
+    margin: 8px 0 14px 0;
+    background-color: var(--bg-catalog-active);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+    border: 1px solid var(--color-border);
+}
+
+.post-container .post-cover-wrapper .post-cover-img {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    object-fit: cover;
+    object-position: center 40%;
+    display: block;
+    transition: transform 0.35s ease;
+}
+
+.post-preview > a:hover .post-cover-img,
+.post-preview > a:focus .post-cover-img {
+    transform: scale(1.03);
+}
+
+.post-preview > a > .post-cover-wrapper + .post-title {
+    margin-top: 12px;
+}
+
+[data-theme="dark"] .post-container .post-cover-wrapper {
+    box-shadow: 0 6px 20px rgba(1, 4, 18, 0.55);
+}
+
+@media (max-width: 767px) {
+    .post-container .post-cover-wrapper {
+        aspect-ratio: 16 / 9;
+        height: 165px;
+        max-height: 165px;
+        border-radius: 8px;
+        margin: 8px 0 12px 0;
+    }
+}
+
+/* ==========================================================================
+   [CUSTOM SECTION 2] Hover Auto-Show/Hide Post TOC Drawer (博文目录悬停显隐)
+   ========================================================================== */
+@media (min-width: 992px) {
+    .catalog-container.toc-has-items {
+        display: block !important;
+        width: 0 !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        overflow: visible !important;
+    }
+
+    .side-catalog.toc-hover-drawer {
+        position: fixed !important;
+        right: 0 !important;
+        top: 50% !important;
+        left: auto !important;
+        height: auto !important;
+        max-height: 75vh;
+        width: 296px !important;
+        display: flex !important;
+        align-items: center;
+        padding: 0 !important;
+        overflow: visible !important;
+        z-index: 999;
+        transform: translate(calc(100% - 36px), -50%);
+        transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .side-catalog.toc-hover-drawer:hover,
+    .side-catalog.toc-hover-drawer.is-open,
+    .side-catalog.toc-hover-drawer.is-pinned {
+        transform: translate(0, -50%);
+    }
+
+    .toc-drawer-tab {
+        width: 36px;
+        flex-shrink: 0;
+        padding: 14px 6px;
+        border-radius: 8px 0 0 8px;
+        background-color: var(--color-bg);
+        border: 1px solid var(--color-border-dark);
+        border-right: none;
+        box-shadow: -3px 2px 12px var(--shadow-color);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        cursor: pointer;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 2px;
+        color: var(--color-text-main);
+        user-select: none;
+        transition: color 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
+    }
+
+    .toc-drawer-tab span {
+        writing-mode: vertical-rl;
+        text-orientation: upright;
+    }
+
+    .side-catalog.toc-hover-drawer:hover .toc-drawer-tab,
+    .side-catalog.toc-hover-drawer.is-open .toc-drawer-tab,
+    .side-catalog.toc-hover-drawer.is-pinned .toc-drawer-tab {
+        color: var(--color-primary);
+        border-color: var(--color-primary);
+    }
+
+    .toc-drawer-panel {
+        width: 260px;
+        max-height: 72vh;
+        background-color: var(--color-bg);
+        border: 1px solid var(--color-border-dark);
+        border-right: none;
+        border-radius: 10px 0 0 10px;
+        padding: 14px 12px 14px 16px;
+        box-shadow: -6px 6px 24px var(--shadow-color);
+        display: flex;
+        flex-direction: column;
+    }
+
+    .toc-drawer-panel hr {
+        display: none;
+    }
+
+    .toc-drawer-panel h5 {
+        margin: 0 0 10px 0;
+        padding-bottom: 8px;
+        border-bottom: 1px solid var(--color-border);
+        font-size: 13px;
+        letter-spacing: 0.5px;
+    }
+
+    /* Disable upstream +/- prefix so pin indicator stays clean */
+    .side-catalog.toc-hover-drawer .catalog-toggle::before {
+        content: none !important;
+    }
+
+    .side-catalog.toc-hover-drawer.is-pinned .catalog-toggle::after {
+        content: " 📌";
+        font-size: 12px;
+    }
+
+    .toc-drawer-panel .catalog-body {
+        overflow-y: auto !important;
+        max-height: 60vh;
+        margin: 0;
+        padding-right: 4px;
+    }
+
+    .toc-drawer-panel .catalog-body li a {
+        max-width: 225px;
+    }
+
+    [data-theme="dark"] .toc-drawer-tab,
+    [data-theme="dark"] .toc-drawer-panel {
+        background-color: rgba(8, 17, 35, 0.94);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+    }
+}
+
+@media (max-width: 991px) {
+    .catalog-container.toc-has-items {
+        display: none !important;
+    }
+}
