@@ -1,6 +1,8 @@
 (function () {
   "use strict";
 
+  const ASSET_BASE = "https://gtedu-exam-assets.ziyi-zhang-china.workers.dev/";
+
   const STORAGE_KEYS = {
     gk: "gtedu_gk_progress",
     cpa: "gtedu_cpa_progress",
@@ -58,6 +60,8 @@
     cpaData: null,
     cpaExamples: null,
   };
+
+  const LOADED_SUBJECTS = { gk: false, cpa: false };
 
   const PROGRESS = {
     gk: loadStorageMap(STORAGE_KEYS.gk),
@@ -172,6 +176,16 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function assetUrl(rel) {
+    if (!rel) return "";
+    if (/^https?:\/\//i.test(rel)) return rel;
+    return ASSET_BASE + String(rel).replace(/^\/+/, "");
+  }
+
+  function pad3(n) {
+    return String(n).padStart(3, "0");
   }
 
   function fmtNum(val, digits) {
@@ -383,6 +397,101 @@
       </div>
     `;
   }
+
+  // -------------------------------------------------------------------------
+  // Lazy Hydration inside <details> (Scan galleries, Textbook Browser, Ex)
+  // -------------------------------------------------------------------------
+
+  function hydrateScanGallery(detailsEl) {
+    if (detailsEl.dataset.loaded === "1") return;
+    detailsEl.dataset.loaded = "1";
+    const slot = detailsEl.querySelector(".lazy-slot");
+    if (!slot) return;
+    let items = [];
+    try {
+      items = JSON.parse(detailsEl.getAttribute("data-lazy-items") || "[]");
+    } catch (_) {
+      items = [];
+    }
+    if (!items.length) {
+      slot.innerHTML = `<div class="q-meta">暂无可展示的图片。</div>`;
+      return;
+    }
+    slot.innerHTML = `<div class="scan-gallery">${items
+      .map((it) => {
+        const cap = it.caption ? `<div class="scan-caption">${esc(it.caption)}</div>` : "";
+        return `
+          <div class="scan-figure">
+            ${cap}
+            <img class="q-img" loading="lazy" src="${esc(assetUrl(it.img))}" alt="${esc(it.caption || "原页扫描")}" data-zoom-title="${esc(it.caption || "原页高清扫描")}" />
+          </div>
+        `;
+      })
+      .join("")}</div>`;
+  }
+
+  function hydrateTextbookBrowser(detailsEl) {
+    if (detailsEl.dataset.loaded === "1") return;
+    detailsEl.dataset.loaded = "1";
+    const slot = detailsEl.querySelector(".tb-browser-slot");
+    if (!slot) return;
+
+    const startP = Number(detailsEl.getAttribute("data-tb-start") || 1);
+    const endP = Number(detailsEl.getAttribute("data-tb-end") || startP);
+    const chName = detailsEl.getAttribute("data-tb-name") || "官方教材";
+    let curP = startP;
+
+    slot.innerHTML = `
+      <div class="tb-pager">
+        <button type="button" class="btn btn-sm" data-tb-act="prev">‹ 上一页</button>
+        <span>页码：</span>
+        <input type="number" min="${startP}" max="${endP}" value="${curP}" data-tb-input />
+        <span>/ ${startP}–${endP}</span>
+        <button type="button" class="btn btn-sm" data-tb-act="next">下一页 ›</button>
+      </div>
+      <div class="scan-figure">
+        <div class="scan-caption" data-tb-cap></div>
+        <img class="q-img" loading="lazy" data-tb-img alt="教材原页" />
+      </div>
+    `;
+
+    const inputEl = slot.querySelector("[data-tb-input]");
+    const prevBtn = slot.querySelector("[data-tb-act='prev']");
+    const nextBtn = slot.querySelector("[data-tb-act='next']");
+    const capEl = slot.querySelector("[data-tb-cap]");
+    const imgEl = slot.querySelector("[data-tb-img]");
+
+    const updatePage = (nextPage) => {
+      curP = Math.max(startP, Math.min(endP, Number(nextPage) || startP));
+      inputEl.value = curP;
+      prevBtn.disabled = curP <= startP;
+      nextBtn.disabled = curP >= endP;
+      const cap = `2026 CPA《会计》教材第 ${curP} 页（${chName}）`;
+      capEl.textContent = cap;
+      imgEl.src = assetUrl(`cpa_tb/p${pad3(curP)}.webp`);
+      imgEl.setAttribute("data-zoom-title", cap);
+    };
+
+    prevBtn.addEventListener("click", () => updatePage(curP - 1));
+    nextBtn.addEventListener("click", () => updatePage(curP + 1));
+    inputEl.addEventListener("change", () => updatePage(inputEl.value));
+    updatePage(startP);
+  }
+
+  document.addEventListener(
+    "toggle",
+    (e) => {
+      const target = e.target;
+      if (!(target instanceof HTMLDetailsElement) || !target.open) return;
+      if (target.hasAttribute("data-lazy-gallery")) {
+        hydrateScanGallery(target);
+      }
+      if (target.hasAttribute("data-tb-browser")) {
+        hydrateTextbookBrowser(target);
+      }
+    },
+    true
+  );
 
   // -------------------------------------------------------------------------
   // ECharts Rendering
@@ -707,7 +816,7 @@
         im.addEventListener("error", onDone, { once: true });
       }
     });
-    setTimeout(go, 4500);
+    setTimeout(go, 6000);
   }
 
   // -------------------------------------------------------------------------
@@ -766,15 +875,65 @@
     return Array.from(set).sort();
   }
 
-  function gkCardExtrasHtml(q, uinfo, showAnalysisHint) {
-    const anNote = q.has_analysis
-      ? `<div class="q-meta">📖 已收录于 <strong>${esc(q.analysis_book_title)}</strong>（${esc(q.analysis_kind)} · p.${q.analysis_pages[0]}${q.analysis_pages.length > 1 ? "–" + q.analysis_pages[q.analysis_pages.length - 1] : ""}；公开网页版不含扫描书原页）</div>`
-      : `<div class="q-meta">暂未关联官方考试分析扫描页（仅 2017–2019、2023–2026 全国卷已收录）</div>`;
+  function gkCardExtrasHtml(q, uinfo, showOpenPdf) {
+    const anImgs = q.analysis_imgs || [];
+    const anPages = q.analysis_pages || [];
+    const ovImgs = q.overview_imgs || [];
+    const ovPages = q.analysis_overview_pages || [];
+    const akind = q.analysis_kind || "官方考试分析";
+    const btitle = q.analysis_book_title || "";
+
+    let actionsHtml = "";
+    if (anImgs.length) {
+      const pLbl =
+        anPages.length > 1 ? `p.${anPages[0]}–${anPages[anPages.length - 1]}` : `p.${anPages[0] || ""}`;
+      const lazyItems = anImgs.map((img, i) => ({
+        img,
+        caption: `${btitle} · 第 ${anPages[i] || i + 1} 页`,
+      }));
+      actionsHtml += `
+        <details class="inner-fold" data-lazy-gallery data-lazy-items="${esc(JSON.stringify(lazyItems))}">
+          <summary>📖 查看${esc(akind)}原页（${esc(btitle)} · ${esc(pLbl)}）</summary>
+          <div class="inner-fold-body">
+            <div class="q-meta">高清官方原书扫描页（查看命题人考查目标、解题思路与试题评价，免OCR错字）：</div>
+            <div class="lazy-slot"><div class="q-meta">正在加载扫描原页...</div></div>
+          </div>
+        </details>
+      `;
+    }
+
+    if (ovImgs.length) {
+      const ovLbl =
+        ovPages.length > 1 ? `p.${ovPages[0]}–${ovPages[ovPages.length - 1]}` : `p.${ovPages[0] || ""}`;
+      const lazyOv = ovImgs.map((img, i) => ({
+        img,
+        caption: `${btitle} · 总体评价第 ${ovPages[i] || i + 1} 页`,
+      }));
+      actionsHtml += `
+        <details class="inner-fold" data-lazy-gallery data-lazy-items="${esc(JSON.stringify(lazyOv))}">
+          <summary>📋 查看 ${q.year} 全国卷总体评价（${esc(ovLbl)}）</summary>
+          <div class="inner-fold-body">
+            <div class="lazy-slot"><div class="q-meta">正在加载总体评价页...</div></div>
+          </div>
+        </details>
+      `;
+    }
+
+    if (!anImgs.length) {
+      actionsHtml += `<div class="q-meta">暂未收录该卷官方考试分析 PDF（当前已关联 2017–2019、2023–2026 全国卷）</div>`;
+    }
+
+    const pdfBtn =
+      showOpenPdf && q.paper_pdf
+        ? `<div class="extras-row"><a class="btn btn-sm btn-link" href="${esc(assetUrl(q.paper_pdf))}" target="_blank" rel="noopener" referrerpolicy="strict-origin-when-cross-origin">📄 打开整卷 PDF（${esc(q.paper_id)}）</a></div>`
+        : "";
+
     return `
       <div class="q-meta">
         难度定位：<code>${esc(q.difficulty_band)}</code> ｜ 思路层级：<code>${esc(q.strategy_tier)}</code> ｜ 教材：<code>${esc(uinfo.textbook_ref || "—")}</code> ｜ 适用省份：${esc((q.provinces || []).join("、") || "—")}
       </div>
-      ${showAnalysisHint ? anNote : ""}
+      <div class="extras-stack">${actionsHtml}</div>
+      ${pdfBtn}
     `;
   }
 
@@ -914,7 +1073,7 @@
     if (dfF.length === 0) {
       html += `<div class="empty-state">当前筛选条件下没有真题，请放宽条件。</div>`;
       body.innerHTML = html;
-      bindGkDashEvents();
+      bindGkDashEvents(allSeries, "L1", 1);
       return;
     }
 
@@ -923,7 +1082,6 @@
     const sumEff = dfF.reduce((s, q) => s + q.effective_points, 0);
     const currEff = dfF.filter((q) => q.is_current_curriculum).reduce((s, q) => s + q.effective_points, 0);
 
-    // Drill-down state validation
     if (d.dL1 && !tmaps.l1[d.dL1]) d.dL1 = d.dL2 = d.dL3 = null;
     if (d.dL2 && (!tmaps.l2[d.dL2] || tmaps.l2[d.dL2].l1_id !== d.dL1)) d.dL2 = d.dL3 = null;
     if (d.dL3 && (!tmaps.l3[d.dL3] || tmaps.l3[d.dL3].l2_id !== d.dL2)) d.dL3 = null;
@@ -1042,7 +1200,6 @@
     const dfDetail = d.dL3 ? dfCur.filter((q) => q.l3_id === d.dL3) : dfCur;
     const scopeLabel = crumbs[crumbs.length - 1].label;
 
-    // Question list filtering, sorting, pagination
     const dfDetailUse = d.onlyAn ? dfDetail.filter((q) => q.has_analysis) : dfDetail;
     const dfDetailSorted = sortQuestions(dfDetailUse, d.sort, GK_DIFF_RANK, d.seed, (a, b) => {
       if (a.series !== b.series) return a.series.localeCompare(b.series, "zh");
@@ -1111,7 +1268,7 @@
             ${d.sort === "🎲 随机排序" ? `<button type="button" class="btn btn-sm" id="gk-d-shuffle">🔀 洗牌</button>` : ""}
             <label class="check-label">
               <input type="checkbox" id="gk-d-onlyan" ${d.onlyAn ? "checked" : ""} />
-              仅看含官方分析收录标注
+              仅看含官方分析/答案
             </label>
           </div>
           <div class="toolbar-right" data-pager="gk-dash">
@@ -1121,20 +1278,19 @@
         <div>
           ${
             pageRows.length === 0
-              ? `<div class="empty-state">当前筛选范围内暂无已关联官方分析/答案标注的题目（可取消勾选上方筛选）。</div>`
+              ? `<div class="empty-state">当前筛选范围内暂无已关联官方分析/答案的题目（可取消勾选上方筛选）。</div>`
               : pageRows
                   .map((q) => {
                     const trTag = q.track !== "不分文理" ? `(${q.track})` : "";
                     const anTag = q.has_analysis ? ` ｜ 📖 ${q.analysis_kind || "官方分析"}` : "";
                     const titleStr = `${q.year} ${q.series}${trTag} · 第 ${q.qno} 题（${q.qtype} · ${fmtNum(q.points, 1)}分） ｜ [${q.l2_short} → ${q.l3_name}]${anTag}`;
                     const uinfo = tmaps.l2[q.l2_id] || {};
+                    const qLazy = JSON.stringify([{ img: q.img, caption: titleStr }]);
                     return `
-                      <details class="q-expander">
+                      <details class="q-expander" data-lazy-gallery data-lazy-items="${esc(qLazy)}">
                         <summary>${esc(titleStr)}</summary>
                         <div class="q-expander-inner">
-                          <div class="q-img-wrap">
-                            <img class="q-img" loading="lazy" src="./${esc(q.img)}" alt="${esc(q.question_id)}" data-zoom-title="${esc(titleStr)}" />
-                          </div>
+                          <div class="lazy-slot"><div class="q-meta">正在加载原题图片...</div></div>
                           ${gkCardExtrasHtml(q, uinfo, true)}
                         </div>
                       </details>
@@ -1148,7 +1304,6 @@
 
     body.innerHTML = html;
 
-    // Render charts
     if (d.chartKind === "pie") {
       renderDonutChart("gk-main-chart", aggRows, chartTitle, (clickedId) => {
         if (nextLevel === "L1" && clickedId !== d.dL1) {
@@ -1176,7 +1331,6 @@
       );
     }
 
-    // Trend chart data
     const yrPapersMap = new Map();
     for (const q of dfF) {
       if (!yrPapersMap.has(q.year)) yrPapersMap.set(q.year, new Set());
@@ -1207,7 +1361,6 @@
       "题数"
     );
 
-    // Heatmap data
     const hmYears = Array.from(new Set(dfDetail.map((q) => q.year))).sort((a, b) => a - b);
     const hmQtypes = Array.from(new Set(dfDetail.map((q) => q.qtype)));
     const hmPts = [];
@@ -1566,7 +1719,7 @@
 
           <div class="switch-row">
             <label class="check-label"><input type="checkbox" id="gk-p-cross" ${p.includeCross ? "checked" : ""} /> 纳入跨模块交汇题</label>
-            <label class="check-label"><input type="checkbox" id="gk-p-onlyan" ${p.onlyAn ? "checked" : ""} /> 📖 仅看已关联官方分析标注的真题（2017–2019、2023–2026 全国卷）</label>
+            <label class="check-label"><input type="checkbox" id="gk-p-onlyan" ${p.onlyAn ? "checked" : ""} /> 📖 仅看已关联官方考试分析/答案的真题（2017–2019、2023–2026 全国卷）</label>
           </div>
         </div>
       </details>
@@ -1575,7 +1728,7 @@
     if (sortedAll.length === 0) {
       html += `<div class="empty-state">当前条件下没有匹配的题目。</div>`;
       body.innerHTML = html;
-      bindGkPracEvents(allSeries, []);
+      bindGkPracEvents(allSeries, [], 1, defaultExpTitle);
       return;
     }
 
@@ -1584,7 +1737,7 @@
     if (totalCnt === 0) {
       html += `<div class="empty-state">当前作答状态筛选下暂无题目，请切换上方状态标签或先练习标记。</div>`;
       body.innerHTML = html;
-      bindGkPracEvents(allSeries, filtered, pTotal);
+      bindGkPracEvents(allSeries, filtered, pTotal, defaultExpTitle);
       return;
     }
 
@@ -1627,31 +1780,31 @@
             : `${q.year} ${q.series} 第${q.qno}题（${fmtNum(q.points, 1)}分）｜ [${q.l2_short} → ${q.l3_name}] · ${q.difficulty_band}`;
         const uinfo = tmaps.l2[q.l2_id] || {};
         const prompts = (uinfo.socratic_prompts || []).join(" ｜ ");
+        const extrasHtml = gkCardExtrasHtml(q, uinfo, false);
 
         const bodyHtml =
           p.mode === "stu"
             ? `
               <div class="socratic-hint">💡 <strong>独立思考自检（不代劳）</strong>：${esc(prompts || "先明确题干已知条件与待求目标。")}</div>
               <details class="inner-fold">
-                <summary>🔍 做完后点此核对结构归属与教材章节</summary>
+                <summary>🔍 做完后点此核对结构归属、教材章节与官方考试分析</summary>
                 <div class="inner-fold-body">
                   <div>• <strong>教材章节</strong>：${esc(uinfo.textbook_ref || "—")}</div>
                   <div>• <strong>细分母题/思路</strong>：${esc(q.l3_id)} ${esc(q.l3_name)}（<code>${esc(q.strategy_tier)}</code>）</div>
-                  <div>• <strong>难度定位</strong>：${esc(q.difficulty_band)}</div>
-                  ${gkCardExtrasHtml(q, uinfo, true)}
+                  ${extrasHtml}
                 </div>
               </details>
             `
             : `
               <div class="q-meta">教材：<code>${esc(uinfo.textbook_ref || "—")}</code> ｜ 副标签：<code>${esc((q.secondary_l2 || []).join(", ") || "无")}</code></div>
-              ${gkCardExtrasHtml(q, uinfo, true)}
+              ${extrasHtml}
             `;
 
         return `
           <div class="q-card">
             <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(header)}</span></div>
             <div class="q-img-wrap">
-              <img class="q-img" loading="lazy" src="./${esc(q.img)}" alt="${esc(q.question_id)}" data-zoom-title="${esc(header)}" />
+              <img class="q-img" loading="lazy" src="${esc(assetUrl(q.img))}" alt="${esc(q.question_id)}" data-zoom-title="${esc(header)}" />
             </div>
             ${bodyHtml}
             ${buildStatusButtonsHtml(q.question_id, PROGRESS.gk)}
@@ -1847,7 +2000,7 @@
           .map((q, idx) => {
             const tr = q.track !== "不分文理" ? q.track : "";
             const tag = `[${idx + 1}] ${q.year} ${q.series}${tr} 第${q.qno}题（${q.qtype} · ${fmtNum(q.points, 1)}分）`;
-            return `<div class="print-item"><div class="print-item-meta">${esc(tag)}</div><img src="./${esc(q.img)}" alt="" /></div>`;
+            return `<div class="print-item"><div class="print-item-meta">${esc(tag)}</div><img src="${esc(assetUrl(q.img))}" referrerpolicy="strict-origin-when-cross-origin" alt="" /></div>`;
           })
           .join("");
         triggerPrintSheet(`
@@ -1912,8 +2065,40 @@
   function cpaCardExtrasHtml(q, tmaps, parentMap) {
     const u = tmaps.l2[q.l2_id] || {};
     const anPages = q.analysis_pages || [];
-    const anRange = anPages.length ? `p.${anPages[0]}–${anPages[anPages.length - 1]}` : "—";
-    const tbRange = u.textbook_start_page ? `p.${u.textbook_start_page}–${u.textbook_end_page}` : "—";
+    const anImgs = q.analysis_imgs || [];
+    const anRange = anPages.length
+      ? anPages.length > 1
+        ? `p.${anPages[0]}–${anPages[anPages.length - 1]}`
+        : `p.${anPages[0]}`
+      : "—";
+    const startP = u.textbook_start_page || 1;
+    const endP = u.textbook_end_page || startP;
+
+    let anBlock = "";
+    if (anImgs.length) {
+      const lazyItems = anImgs.map((img, i) => ({
+        img,
+        caption: `《2024会计五年真题详解》第 ${anPages[i] || i + 1} 页`,
+      }));
+      anBlock = `
+        <details class="inner-fold" data-lazy-gallery data-lazy-items="${esc(JSON.stringify(lazyItems))}">
+          <summary>📖 查看《2024会计五年真题详解》原页（${esc(anRange)}）</summary>
+          <div class="inner-fold-body">
+            <div class="q-meta">高清原书扫描页（直接查看命题人考点地图、审题要点与陷阱提示，无OCR错字）：</div>
+            <div class="lazy-slot"><div class="q-meta">正在加载官方详解原页...</div></div>
+          </div>
+        </details>
+      `;
+    }
+
+    const tbBlock = `
+      <details class="inner-fold" data-tb-browser data-tb-start="${startP}" data-tb-end="${endP}" data-tb-name="${esc(u.name || "")}">
+        <summary>📕 翻看 2026 官方教材对应章（p.${startP}–${endP}）</summary>
+        <div class="inner-fold-body">
+          <div class="tb-browser-slot"><div class="q-meta">展开后可按页码翻看 2026 官方教材原页...</div></div>
+        </div>
+      </details>
+    `;
 
     let parentBlock = "";
     if (q.is_sub_question && q.parent_question_id && parentMap[q.parent_question_id]) {
@@ -1929,21 +2114,21 @@
     }
 
     return `
-      <details class="inner-fold">
-        <summary>✅ 查看官方答案与分录</summary>
-        <div class="inner-fold-body">
-          <div class="readable-text">${esc(q.official_answer)}</div>
-        </div>
-      </details>
-      ${parentBlock}
+      <div class="extras-stack">
+        <details class="inner-fold">
+          <summary>✅ 查看官方答案与分录</summary>
+          <div class="inner-fold-body">
+            <div class="readable-text">${esc(q.official_answer)}</div>
+          </div>
+        </details>
+        ${anBlock}
+        ${tbBlock}
+        ${parentBlock}
+      </div>
       <div class="q-meta">
         <strong>考纲能力等级</strong>：<code>${esc(q.ability_level)}</code> ｜
         <strong>难度</strong>：<code>${esc(q.difficulty_band)}</code> ｜
         <strong>涉及跨章</strong>：<code>${esc((q.cross_chapters || []).join(", ") || "单章核心")}</code> ｜
-        <strong>《五年真题详解》参考</strong>：<code>${esc(anRange)}</code> ｜
-        <strong>2026教材对应</strong>：<code>${esc(tbRange)}</code>
-      </div>
-      <div class="q-meta">
         <strong>考纲条文</strong>：${esc((q.syllabus_items || []).slice(0, 2).join("；") || "详见2026考纲")}
       </div>
     `;
@@ -2602,7 +2787,7 @@
             ? `
               <div class="socratic-hint">💡 <strong>独立思考自检（不代劳）</strong>：${esc(prompts || "请先独立列出关键会计分录或计算口径。")}</div>
               <details class="inner-fold">
-                <summary>🔍 做完后展开答案、考纲与教材归属</summary>
+                <summary>🔍 做完后展开答案、详解原页与教材归属</summary>
                 <div class="inner-fold-body">${extras}</div>
               </details>
             `
@@ -2880,7 +3065,7 @@
             <div class="field-group" style="grid-column: span 2;">
               <span class="field-label">例题训练模式</span>
               <div class="chip-group">
-                <button type="button" class="chip ${tb.mode === "stu" ? "active" : ""}" data-cpa-tbmode="stu">🧑‍🎓 例题自测（折叠正文）</button>
+                <button type="button" class="chip ${tb.mode === "stu" ? "active" : ""}" data-cpa-tbmode="stu">🧑‍🎓 例题自测（先看题干/截图再对照答案）</button>
                 <button type="button" class="chip ${tb.mode === "read" ? "active" : ""}" data-cpa-tbmode="read">📖 教材对照精读</button>
               </div>
             </div>
@@ -2922,6 +3107,7 @@
         const hdr = `${ex.title} ｜ ${ex.chapter_id} ${ex.chapter_name}（${pSpan}）｜ ${ex.section} ｜ [${l3Name}]`;
         const relIds = ex.related_question_ids || [];
         const autoOpen = tb.mode === "read" && exTot <= 5;
+        const lazyExImg = JSON.stringify([{ img: ex.img, caption: `${ex.title}（${ex.chapter_id} · ${pSpan}）` }]);
 
         const relHtml =
           relIds.length === 0
@@ -2938,14 +3124,18 @@
         return `
           <div class="q-card">
             <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(hdr)}</span></div>
-            <details class="inner-fold" ${autoOpen ? "open" : ""}>
-              <summary>📖 展开例题：教材正文与解析 ↔ 关联历年真题（${relIds.length}项）</summary>
+            <details class="inner-fold" ${autoOpen ? "open" : ""} data-lazy-gallery data-lazy-items="${esc(lazyExImg)}">
+              <summary>📖 展开例题：原书高清截图（免OCR错字） ↔ OCR 清洗文本 ↔ 关联历年真题（${relIds.length}项）</summary>
               <div class="inner-fold-body" data-ex-card="${esc(ex.example_id)}">
                 <div class="card-tabs">
-                  <button type="button" class="card-tab-btn active" data-ex-tab="txt">📝 教材例题正文</button>
+                  <button type="button" class="card-tab-btn active" data-ex-tab="img">🖼️ 原书高清截图（精准截尾无错字）</button>
+                  <button type="button" class="card-tab-btn" data-ex-tab="txt">📝 OCR 清洗文本</button>
                   <button type="button" class="card-tab-btn" data-ex-tab="rel">🔗 关联历年真题（${relIds.length}项）</button>
                 </div>
-                <div data-ex-panel="txt">
+                <div data-ex-panel="img">
+                  <div class="lazy-slot"><div class="q-meta">正在加载例题原书高清截图...</div></div>
+                </div>
+                <div data-ex-panel="txt" hidden>
                   <div class="readable-text">${esc(ex.text)}</div>
                 </div>
                 <div data-ex-panel="rel" hidden>
@@ -2960,6 +3150,8 @@
       .join("");
 
     body.innerHTML = html;
+    // Hydrate any auto-opened example cards immediately
+    body.querySelectorAll("details[open][data-lazy-gallery]").forEach((det) => hydrateScanGallery(det));
     bindCpaTbEvents(pgTot);
   }
 
@@ -3061,24 +3253,71 @@
   }
 
   // -------------------------------------------------------------------------
-  // App Shell & Bootstrap
+  // Subject Lazy Loader & App Shell
   // -------------------------------------------------------------------------
+
+  async function fetchJsonChecked(url) {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status} 加载失败: ${url}`);
+    }
+    return resp.json();
+  }
+
+  async function ensureSubjectData(subj) {
+    if (LOADED_SUBJECTS[subj]) return;
+    const lb = document.getElementById("loading-banner");
+    const statusEl = document.getElementById("loading-status");
+    const spin = document.getElementById("loading-spinner");
+    if (lb) lb.hidden = false;
+    if (spin) spin.style.display = "block";
+    if (statusEl) {
+      statusEl.textContent =
+        subj === "gk"
+          ? "正在加载高考数学结构化题库与新课标分类索引..."
+          : "正在按需加载 CPA 会计真题、官方详解与 30 章教材例题库...";
+    }
+
+    if (subj === "gk") {
+      const [gkTax, gkData] = await Promise.all([
+        fetchJsonChecked("./data/gk_taxonomy.json"),
+        fetchJsonChecked("./data/gk_data.json"),
+      ]);
+      DATA.gkTax = gkTax;
+      DATA.gkData = gkData;
+    } else {
+      const [cpaTax, cpaData, cpaExamples] = await Promise.all([
+        fetchJsonChecked("./data/cpa_taxonomy.json"),
+        fetchJsonChecked("./data/cpa_data.json"),
+        fetchJsonChecked("./data/cpa_examples.json"),
+      ]);
+      DATA.cpaTax = cpaTax;
+      DATA.cpaData = cpaData;
+      DATA.cpaExamples = cpaExamples;
+    }
+    LOADED_SUBJECTS[subj] = true;
+    if (lb) lb.hidden = true;
+  }
 
   function updateSubjectCaption() {
     const cap = document.getElementById("subject-caption");
     if (!cap) return;
-    if (STATE.subject === "gk") {
+    if (STATE.subject === "gk" && DATA.gkData) {
       const m = DATA.gkData.meta;
-      cap.textContent = `依据 2025 修订版新课标 × 人教 A 版 5 册教材 × 结构化思维分层 ｜ 共 ${m.total_papers} 套真题卷 · ${m.total_questions} 道原题`;
-    } else {
+      const anStats = m.analysis_stats || {};
+      const anBadge = anStats.linked_questions
+        ? ` · 已关联 ${anStats.linked_questions} 题官方分析/答案（${anStats.linked_papers} 套全国卷）`
+        : "";
+      cap.textContent = `依据 2025 修订版新课标 × 人教 A 版 5 册教材 × 结构化思维分层 ｜ 共 ${m.total_papers} 套真题卷 · ${m.total_questions} 道原题${anBadge}`;
+    } else if (STATE.subject === "cpa" && DATA.cpaData && DATA.cpaExamples) {
       const m = DATA.cpaData.meta;
       const exCnt = (DATA.cpaExamples.examples || []).length;
       const parentCnt = m.total_parent_questions || 139;
-      cap.textContent = `依据 2026 CPA 官方考纲 × 五年真题详解 × 官方教材（全30章） ｜ 共 ${m.total_papers} 套真题（${parentCnt} 大题 / ${m.total_questions} 考点项）· ${exCnt} 道教材例题`;
+      cap.textContent = `依据 2026 CPA 官方考纲 × 《2024会计五年真题详解》 × 官方教材（全30章） ｜ 共 ${m.total_papers} 套真题（${parentCnt} 大题 / ${m.total_questions} 考点项）· ${exCnt} 道教材例题`;
     }
   }
 
-  function switchSubject(subj) {
+  async function switchSubject(subj) {
     STATE.subject = subj;
     if (location.hash !== `#${subj}`) {
       history.replaceState(null, "", `#${subj}`);
@@ -3090,11 +3329,25 @@
     const cpaRoot = document.getElementById("cpa-root");
     gkRoot.hidden = subj !== "gk";
     cpaRoot.hidden = subj !== "cpa";
-    updateSubjectCaption();
 
-    if (subj === "gk") renderGaokao();
-    else renderCpa();
-    resizeAllCharts();
+    try {
+      await ensureSubjectData(subj);
+      updateSubjectCaption();
+      if (subj === "gk") renderGaokao();
+      else renderCpa();
+      resizeAllCharts();
+    } catch (err) {
+      const lb = document.getElementById("loading-banner");
+      const statusEl = document.getElementById("loading-status");
+      const spin = document.getElementById("loading-spinner");
+      if (lb) lb.hidden = false;
+      if (spin) spin.style.display = "none";
+      if (statusEl) {
+        statusEl.innerHTML = `<span style="color:#b91c1c;">数据加载失败：${esc(err && err.message ? err.message : String(err))}</span> <button type="button" class="btn btn-primary btn-sm" id="btn-retry-load" style="margin-left:8px;">🔄 重试加载</button>`;
+        const retryBtn = document.getElementById("btn-retry-load");
+        if (retryBtn) retryBtn.addEventListener("click", () => switchSubject(subj));
+      }
+    }
   }
 
   function bindGlobalEvents() {
@@ -3104,7 +3357,7 @@
 
     document.addEventListener("click", (e) => {
       const img = e.target.closest("img.q-img");
-      if (img) {
+      if (img && img.getAttribute("src")) {
         openLightbox(img.src, img.getAttribute("data-zoom-title") || "原题高清大图");
       }
     });
@@ -3172,31 +3425,18 @@
     }
   }
 
-  async function init() {
-    try {
-      const [gkTax, gkData, cpaTax, cpaData, cpaExamples] = await Promise.all([
-        fetch("./data/gk_taxonomy.json").then((r) => r.json()),
-        fetch("./data/gk_data.json").then((r) => r.json()),
-        fetch("./data/cpa_taxonomy.json").then((r) => r.json()),
-        fetch("./data/cpa_data.json").then((r) => r.json()),
-        fetch("./data/cpa_examples.json").then((r) => r.json()),
-      ]);
-      DATA.gkTax = gkTax;
-      DATA.gkData = gkData;
-      DATA.cpaTax = cpaTax;
-      DATA.cpaData = cpaData;
-      DATA.cpaExamples = cpaExamples;
-
+  function init() {
+    if (!window.echarts) {
       const lb = document.getElementById("loading-banner");
-      if (lb) lb.hidden = true;
-      bindGlobalEvents();
-      switchSubject(STATE.subject);
-    } catch (err) {
-      const lb = document.getElementById("loading-banner");
-      if (lb) {
-        lb.innerHTML = `<span style="color:#b91c1c;">数据加载失败：${esc(err && err.message ? err.message : String(err))}</span>`;
-      }
+      const statusEl = document.getElementById("loading-status");
+      const spin = document.getElementById("loading-spinner");
+      if (lb) lb.hidden = false;
+      if (spin) spin.style.display = "none";
+      if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">图表引擎加载失败，请刷新页面重试。</span>`;
+      return;
     }
+    bindGlobalEvents();
+    switchSubject(STATE.subject);
   }
 
   init();
