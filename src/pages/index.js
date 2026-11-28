@@ -20,6 +20,11 @@ function HomepageHeader() {
             to="/docs/intro">
             ProGress Tutorial - 10 min ⏱️
           </Link>
+          <Link
+            className="button button--secondary button--lg"
+            to="pathname:///exam-dashboard/">
+            🎯 科学应试真题看板
+          </Link>
         </div>
       </div>
     </header>

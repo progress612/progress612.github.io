@@ -95,6 +95,12 @@ const config = {
             position: 'left'
           },
           {
+            href: 'pathname:///exam-dashboard/',
+            label: '🎯 真题看板',
+            position: 'left',
+            target: '_self',
+          },
+          {
             href: 'https://github.com/facebook/docusaurus',
             label: 'GitHub',
             position: 'right',
