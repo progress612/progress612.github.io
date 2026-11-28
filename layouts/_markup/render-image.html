@@ -1,0 +1,22 @@
+{{/*
+  [CUSTOM OVERRIDE]
+  Upstream base: themes/hugo-theme-cleanwhite/layouts/_markup/render-image.html
+  Customization: Rewrite relative R2 keys ("posts/...") using site.Params.image_base_url (fallback to /img/... when empty) and add loading="lazy".
+  Upgrade guide: Diff against upstream render-image.html (8 lines) and keep the URL resolution block.
+*/}}
+{{- $src := .Destination -}}
+{{- if hasPrefix $src "posts/" -}}
+  {{- with site.Params.image_base_url -}}
+    {{- $src = printf "%s/%s" (strings.TrimRight "/" .) $src -}}
+  {{- else -}}
+    {{- $src = printf "/img/%s" $src -}}
+  {{- end -}}
+{{- end -}}
+{{ if .Title }}
+  <figure>
+    <img src="{{ $src | safeURL }}" alt="{{ .Text }}" loading="lazy">
+    <center><figcaption>{{ .Title }}</figcaption></center>
+  </figure>
+{{ else }}
+  <img src="{{ $src | safeURL }}" alt="{{ .Text }}" loading="lazy">
+{{ end }}

@@ -1,0 +1,73 @@
+{{/*
+  [CUSTOM OVERRIDE]
+  Upstream base: themes/hugo-theme-cleanwhite/layouts/_partials/post_list.html
+  Customization: Add top cover image (上封面下标题摘要) for each post on list/home pages.
+  Upgrade guide: Diff only against upstream post_list.html and preserve the [CUSTOM START/END] block.
+*/}}
+<!-- post list -->
+<div data-pagefind-ignore="all">
+{{ range $index, $element := $.Paginator.Pages }}
+<div class="post-preview">
+    <a href="{{ .Permalink }}">
+        <!-- [CUSTOM START: Homepage Top Cover] -->
+        {{ $cover := .Params.cover | default .Params.image }}
+        {{ if $cover }}
+            {{ $imgURL := $cover }}
+            {{ with .Resources.GetMatch $cover }}
+                {{ $imgURL = .RelPermalink }}
+            {{ else }}
+                {{ if or (hasPrefix $cover "http://") (hasPrefix $cover "https://") }}
+                    {{ $imgURL = $cover }}
+                {{ else if hasPrefix $cover "posts/" }}
+                    {{ with site.Params.image_base_url }}
+                        {{ $imgURL = printf "%s/%s" (strings.TrimRight "/" .) $cover }}
+                    {{ else }}
+                        {{ $imgURL = (printf "/img/%s" $cover) | relURL }}
+                    {{ end }}
+                {{ else }}
+                    {{ $imgURL = $cover | relURL }}
+                {{ end }}
+            {{ end }}
+            <div class="post-cover-wrapper">
+                <img class="post-cover-img lazyload" data-src="{{ $imgURL }}" src="{{ $imgURL }}" alt="{{ .Title }}" loading="lazy" />
+            </div>
+        {{ end }}
+        <!-- [CUSTOM END: Homepage Top Cover] -->
+        <h2 class="post-title">
+            {{ .Title }}
+        </h2>
+	{{with .Params.subtitle }}
+        <h3 class="post-subtitle">
+            {{ . }}
+        </h3>
+	{{ end }}
+        <div class="post-content-preview">
+	{{ with .Description }}
+            {{ . }}
+        {{ else }}
+            {{ .Summary | plainify}}
+       {{ end }}
+        </div>
+    </a>
+    <p class="post-meta">
+    {{ if .Params.metadata }}
+        {{ range $index, $element := .Params.metadata }}
+            {{ if .link }}
+                <a href="{{ .link }}">{{ .text }}</a>
+            {{ else }}
+                {{ .text }}
+            {{ end }}
+        {{ end }}
+    {{ else }}
+        Posted by {{ with .Params.author }}{{ . }}{{ else }}{{ .Site.Title }}{{ end }} on {{ .Date.Format "Monday, January 2, 2006" }}
+        <!-- Don't show "Last Modified on" if update happened on the same day. -->
+        {{ if (and (not .Lastmod.IsZero) (not (eq (dateFormat "2006-01-02" .Lastmod) (dateFormat "2006-01-02" .Date)))) }}
+            <br>Last Modified on {{ dateFormat "Monday, January 2, 2006" .Params.LastMod }} 
+        {{ end }}
+    {{ end }}
+    </p>
+
+</div>
+<hr>
+{{ end }}
+</div>

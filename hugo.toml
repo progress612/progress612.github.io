@@ -1,0 +1,110 @@
+baseURL = "https://progress612.github.io/"
+title = "第五境界"
+theme = "hugo-theme-cleanwhite"
+languageCode = "zh-cn"
+preserveTaxonomyNames = true
+hasCJKLanguage = true
+
+[pagination]
+  pagerSize = 5 # frontpage pagination
+
+[outputs]
+home = ["HTML", "RSS"]
+
+[params]
+  header_image = "img/home-bg-jeep.jpg"
+  SEOTitle = "第五境界 | ProGress 的博客"
+  description = "ProGress 的个人博客 — 不犯错，勿学习"
+  keyword = "ProGress, 第五境界, 博客, 学习方法, 神偷考霸"
+  slogan = "不犯错，勿学习"
+  upstreamAttribution = true
+
+  image_404 = "img/404-bg.jpg"
+  title_404 = "你来到了没有知识的荒原 :("
+  omit_categories = false
+
+  # Sidebar settings
+  sidebar_about_description = "不犯错，勿学习"
+  about_me = true
+  featured_tags = true
+  featured_condition_size = 0
+
+  # Last posts
+  last_posts = true
+  last_posts_title = "最近文章"
+  last_posts_count = 5
+
+  friends = false
+  bookmarks = false
+  reward = false
+  algolia_search = false
+
+  # Dark mode
+  auto_theme = true
+  dark_mode_toggle = true
+
+  # [CUSTOM] Isolated custom CSS/JS (zero edits to themes/hugo-theme-cleanwhite/)
+  custom_css = ["css/custom-overrides.css"]
+  custom_js = ["js/custom-catalog.js"]
+
+  # [CUSTOM] R2 image CDN base URL (swap to custom domain later in 1 line, e.g. "https://img.yourdomain.com")
+  image_base_url = "https://pub-a80aac1fb8b84d5abe68dbc941815dae.r2.dev"
+
+  # Giscus comments (migrated from Docusaurus GiscusComment)
+  [params.giscus]
+    data_repo = "Zi-Yi-ZHANG/Docusaurus-Giscus"
+    data_repo_id = "R_kgDOKCZNvA"
+    data_category = "Announcements"
+    data_category_id = "DIC_kwDOKCZNvM4CYSY4"
+    data_mapping = "title"
+    data_reactions_enabled = "1"
+    data_emit_metadata = "1"
+    data_lang = "zh-CN"
+    crossorigin = "anonymous"
+
+  [params.social]
+    rss = true
+    github = "https://github.com/progress612"
+
+  [[params.additional_menus]]
+    title = "ARCHIVE"
+    href = "/archive/"
+  [[params.additional_menus]]
+    title = "公考心得 Slide"
+    href = "/SUSTech-Exam-Killer.html"
+  [[params.additional_menus]]
+    title = "🎯 真题看板"
+    href = "/exam-dashboard/"
+  [[params.additional_menus]]
+    title = "ABOUT"
+    href = "/about/"
+
+[markup]
+  [markup.tableOfContents]
+    endLevel = 3
+    startLevel = 1
+  [markup.highlight]
+    style = "dracula"
+  [markup.goldmark]
+    [markup.goldmark.renderer]
+      unsafe = true
+    [markup.goldmark.extensions]
+      [markup.goldmark.extensions.passthrough]
+        enable = true
+        [markup.goldmark.extensions.passthrough.delimiters]
+          block = [['\[', '\]'], ['$$', '$$']]
+          inline = [['\(', '\)']]
+
+[mediaTypes]
+  [mediaTypes.'font/woff']
+    suffixes = ['woff']
+  [mediaTypes.'font/woff2']
+    suffixes = ['woff2']
+
+[[cascade]]
+  layout = "post"
+  [cascade.params]
+    author = "ProGress"
+  [cascade.target]
+    kind = "page"
+    path = "/post/**"
