@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const ASSET_BASE = "https://gtedu-exam-assets.ziyi-zhang-china.workers.dev/";
+  const ASSET_BASE = "https://pub-20723960b1b2450c8623c91922a0f622.r2.dev/";
 
   const STORAGE_KEYS = {
     gk: "gtedu_gk_progress",
