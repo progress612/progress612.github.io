@@ -70,6 +70,9 @@ home = ["HTML", "RSS"]
     title = "ARCHIVE"
     href = "/archive/"
   [[params.additional_menus]]
+    title = "GALLERY"
+    href = "/gallery/"
+  [[params.additional_menus]]
     title = "公考心得 Slide"
     href = "/SUSTech-Exam-Killer.html"
   [[params.additional_menus]]

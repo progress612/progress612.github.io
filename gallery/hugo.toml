@@ -1,0 +1,52 @@
+baseURL = "https://progress612.github.io/gallery/"
+themesDir = "../themes"
+theme = "hugo-theme-gallery"
+locale = "zh-cn"
+defaultContentLanguage = "zh"
+hasCJKLanguage = true
+title = "相册 · 第五境界"
+copyright = "© ProGress"
+disableKinds = ["taxonomy", "term"]
+enableRobotsTXT = false
+timeZone = "Asia/Shanghai"
+timeout = "120s"
+
+[params]
+  defaultTheme = "dark"
+  title = "光影相册"
+  description = "光影与瞬间的记录 — 第五境界"
+  [params.author]
+    name = "ProGress"
+  [params.socialIcons]
+    github = "https://github.com/progress612"
+  [params.gallery]
+    boxSpacing = 8
+    targetRowHeight = 288
+    targetRowHeightTolerance = 0.25
+
+[outputs]
+  home = ["HTML", "RSS"]
+  page = ["HTML"]
+  section = ["HTML"]
+
+[imaging]
+  resampleFilter = "CatmullRom"
+  [imaging.jpeg]
+    quality = 80
+  [imaging.meta]
+    fields = ["ImageDescription", "Orientation", "DateTimeOriginal", "CreateDate", "ModifyDate"]
+    sources = ["exif"]
+
+[menus]
+  [[menus.main]]
+    name = "← 返回博客"
+    url = "https://progress612.github.io/"
+    weight = 1
+  [[menus.main]]
+    name = "相册首页"
+    pageRef = "/"
+    weight = 2
+  [[menus.footer]]
+    name = "返回第五境界博客"
+    url = "https://progress612.github.io/"
+    weight = 1

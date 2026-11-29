@@ -22,7 +22,9 @@ jobs:
           extended: true
 
       - name: Build website
-        run: hugo --minify
+        run: |
+          hugo --minify
+          cd gallery && hugo --minify -d ../public/gallery
 
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@v4

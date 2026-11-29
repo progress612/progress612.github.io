@@ -22,4 +22,6 @@ jobs:
           extended: true
 
       - name: Test build website
-        run: hugo --minify
+        run: |
+          hugo --minify
+          cd gallery && hugo --minify -d ../public/gallery

@@ -2,6 +2,9 @@
 /public/
 /resources/
 .hugo_build.lock
+/gallery/public/
+/gallery/resources/
+/gallery/.hugo_build.lock
 
 # Misc
 .DS_Store

@@ -62,3 +62,53 @@ description: "文章摘要（可选，不填则自动截取正文前段）"
    如有上游新增逻辑，仅合并上游差异并保留 `<!-- [CUSTOM START] --> ... <!-- [CUSTOM END] -->` 代码块即可。
 3. `static/css/custom-overrides.css` 与 `static/js/custom-catalog.js` 为独立注入文件，通常无需改动。
 4. 本地执行 `hugo server` 或 `hugo --minify` 验证渲染效果。
+
+---
+
+## 四、独立子站：相册页（`/gallery/` · `hugo-theme-gallery`）
+
+相册功能通过独立嵌套 Hugo 子站 `gallery/` 实现，上游主题 [`themes/hugo-theme-gallery/`](themes/hugo-theme-gallery/)（`nicokaiser/hugo-theme-gallery`）以 Git Submodule 引入，**同样遵循主题源码零修改原则**。
+
+### 1. 目录结构
+
+| 路径 | 用途 |
+| :--- | :--- |
+| `gallery/hugo.toml` | 相册子站配置（`baseURL = "https://progress612.github.io/gallery/"`、`themesDir = "../themes"`、中文本地化、暗黑默认主题、返回博客菜单） |
+| `gallery/layouts/partials/header.html` | 局部模板覆写（`[CUSTOM OVERRIDE]`）：在顶部导航右侧增加直达主博客的 `← 返回博客` 按钮 |
+| `gallery/layouts/partials/gallery.html` | 局部模板覆写（`[CUSTOM OVERRIDE]`）：将上游已移除的 `.Exif` 迁移为 Hugo 0.155+ `.Meta` 接口以兼容 Hugo 0.170.1 |
+| `gallery/content/_index.md` | 相册首页（`/gallery/`）标题与简介配置 |
+| `gallery/content/<相册名>/` | 各相册目录（Leaf Bundle 放 `index.md` + 图片；Branch Bundle 放 `_index.md` + 子相册目录） |
+
+### 2. 新增相册规范
+
+1. 在 `gallery/content/` 下新建目录（例如 `gallery/content/travel-2026/`），放入 `index.md` 与照片文件（**建议使用 `.jpg` / `.png` 原图**，避免使用 `.webp` 作为源图，防止 Go/Hugo 缩放时出现色彩偏灰问题）。
+2. `index.md` 示例：
+   ```yaml
+   ---
+   title: "相册标题"
+   date: 2026-11-29
+   description: "相册简介（支持 Markdown）"
+   weight: 10
+   # params:
+   #   private: true   # 设为 true 可从公开列表与 RSS 中隐藏，仅通过直链访问
+   resources:
+     - src: cover.jpg
+       title: "图片说明（灯箱中展示）"
+       params:
+         cover: true   # 指定该图作为相册封面（默认取文件名含 feature 或按字母序第一张图）
+   ---
+   ```
+
+### 3. 本地预览、全站构建与上游升级
+
+- **单独预览相册子站**：`hugo server -s gallery`
+- **全站联合构建**（与 `.github/workflows/deploy.yml` 一致）：
+  ```bash
+  hugo --minify
+  cd gallery && hugo --minify -d ../public/gallery
+  ```
+- **升级上游相册主题**：
+  ```bash
+  git submodule update --remote themes/hugo-theme-gallery
+  ```
+  升级后对比 `themes/hugo-theme-gallery/layouts/partials/header.html` 与 `gallery/layouts/partials/header.html` 即可。
