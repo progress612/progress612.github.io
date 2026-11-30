@@ -1,0 +1,68 @@
+{{/*
+  [CUSTOM OVERRIDE]
+  Upstream base: themes/hugo-theme-gallery/layouts/partials/opengraph.html
+  Customization: Support remote R2 cover image from params.photos (with fallback to local .Resources).
+  Upgrade guide: Diff against upstream opengraph.html and preserve the [CUSTOM START/END] block.
+*/}}
+<meta property="og:url" content="{{ .Permalink }}" />
+
+{{- with or site.Title site.Params.title | plainify }}
+  <meta property="og:site_name" content="{{ . }}" />
+{{- end }}
+
+{{- with or .Title site.Title site.Params.title | plainify }}
+  <meta property="og:title" content="{{ . }}" />
+{{- end }}
+
+{{- with or .Description .Summary site.Params.description | plainify | htmlUnescape }}
+  <meta property="og:description" content="{{ trim . "\n\r\t " }}" />
+{{- end }}
+
+{{- with or .Params.locale site.Language.LanguageCode }}
+  <meta property="og:locale" content="{{ replace . `-` `_` }}" />
+{{- end }}
+
+{{- if .IsPage }}
+  <meta property="og:type" content="article" />
+  {{- with .Section }}
+    <meta property="article:section" content="{{ . }}" />
+  {{- end }}
+  {{- $ISO8601 := "2006-01-02T15:04:05-07:00" -}}
+  {{- with .PublishDate }}
+    <meta property="article:published_time" {{ .Format $ISO8601 | printf "content=%q" | safeHTMLAttr }} />
+  {{- end }}
+  {{- with .Lastmod }}
+    <meta property="article:modified_time" {{ .Format $ISO8601 | printf "content=%q" | safeHTMLAttr }} />
+  {{- end }}
+{{- else }}
+  <meta property="og:type" content="website" />
+{{- end }}
+
+<!-- [CUSTOM START: Support remote R2 cover image in params.photos] -->
+{{- $remotePhotos := slice -}}
+{{- with .Params.photos -}}
+  {{- $remotePhotos = where . "hidden" "ne" true -}}
+{{- end -}}
+{{- if gt (len $remotePhotos) 0 -}}
+  {{- $covers := where $remotePhotos "cover" "eq" true -}}
+  {{- $cover := index $remotePhotos 0 -}}
+  {{- if gt (len $covers) 0 -}}
+    {{- $cover = index $covers 0 -}}
+  {{- end -}}
+  {{- $ogImage := partial "r2-url.html" $cover.src -}}
+  <meta property="og:image" content="{{ $ogImage }}" />
+{{- else -}}
+<!-- [CUSTOM END] -->
+{{- $images := $.Resources.ByType "image" -}}
+{{ $index := 0 }}
+{{ range $i, $image := $images }}
+  {{ if index $image.Params "cover" }}
+    {{ $index = $i }}
+  {{ end }}
+{{ end }}
+{{ $image := ($images.GetMatch (.Params.featured_image | default "*feature*")) | default (index $images $index) }}
+{{- with $image -}}
+  {{ $full := $image.Filter (slice images.AutoOrient (images.Process "fit 1600x1600")) }}
+  <meta property="og:image" content="{{ $full.Permalink }}" />
+{{- end -}}
+{{- end -}}

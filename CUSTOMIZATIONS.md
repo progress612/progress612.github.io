@@ -73,34 +73,46 @@ description: "文章摘要（可选，不填则自动截取正文前段）"
 
 | 路径 | 用途 |
 | :--- | :--- |
-| `gallery/hugo.toml` | 相册子站配置（`baseURL = "https://progress612.github.io/gallery/"`、`themesDir = "../themes"`、中文本地化、暗黑默认主题、返回博客菜单） |
+| `gallery/hugo.toml` | 相册子站配置（`baseURL = "https://progress612.github.io/gallery/"`、`themesDir = "../themes"`、`image_base_url` 图床前缀、中文本地化、暗黑默认主题、返回博客菜单） |
+| `gallery/layouts/partials/r2-url.html` | 独立工具模板：将 `gallery/...` 相对键拼接 `site.Params.image_base_url`（完整 URL 与 `/` 路径原样保留） |
 | `gallery/layouts/partials/header.html` | 局部模板覆写（`[CUSTOM OVERRIDE]`）：在顶部导航右侧增加直达主博客的 `← 返回博客` 按钮 |
-| `gallery/layouts/partials/gallery.html` | 局部模板覆写（`[CUSTOM OVERRIDE]`）：将上游已移除的 `.Exif` 迁移为 Hugo 0.155+ `.Meta` 接口以兼容 Hugo 0.170.1 |
+| `gallery/layouts/partials/get-gallery.html` | 局部模板覆写（`[CUSTOM OVERRIDE]`）：支持从 Front Matter `params.photos` 读取 R2 远程图片（并兼容本地 `.Resources`） |
+| `gallery/layouts/partials/gallery.html` | 局部模板覆写（`[CUSTOM OVERRIDE]`）：支持渲染 `params.photos` 远程图片（Justified Layout + PhotoSwipe），并将本地分支已移除的 `.Exif` 迁移为 Hugo 0.155+ `.Meta` |
+| `gallery/layouts/partials/opengraph.html` | 局部模板覆写（`[CUSTOM OVERRIDE]`）：支持使用 `params.photos` 封面图作为 `og:image` |
+| `gallery/layouts/partials/featured.html` | 局部模板覆写（`[CUSTOM OVERRIDE]`）：支持置顶推荐 R2 相册 |
 | `gallery/content/_index.md` | 相册首页（`/gallery/`）标题与简介配置 |
-| `gallery/content/<相册名>/` | 各相册目录（Leaf Bundle 放 `index.md` + 图片；Branch Bundle 放 `_index.md` + 子相册目录） |
+| `gallery/content/<相册名>/index.md` | 各相册元数据（通过 `params.photos` 引用 Cloudflare R2 `blog-assets` 桶 `gallery/` 目录下的 WebP 缩略图与大图，仓库内不存放原图） |
 
-### 2. 新增相册规范
+### 2. R2 图床与新增相册规范
 
-1. 在 `gallery/content/` 下新建目录（例如 `gallery/content/travel-2026/`），放入 `index.md` 与照片文件（**建议使用 `.jpg` / `.png` 原图**，避免使用 `.webp` 作为源图，防止 Go/Hugo 缩放时出现色彩偏灰问题）。
-2. `index.md` 示例：
-   ```yaml
-   ---
-   title: "相册标题"
-   date: 2026-11-29
-   description: "相册简介（支持 Markdown）"
-   weight: 10
-   # params:
-   #   private: true   # 设为 true 可从公开列表与 RSS 中隐藏，仅通过直链访问
-   resources:
-     - src: cover.jpg
-       title: "图片说明（灯箱中展示）"
-       params:
-         cover: true   # 指定该图作为相册封面（默认取文件名含 feature 或按字母序第一张图）
-   ---
-   ```
+- 相册图片统一转为 WebP（建议缩略图 `thumb` 长边 600px、灯箱大图 `full` 长边 1600px）并上传至 Cloudflare R2 存储桶 `blog-assets` 的 `gallery/<相册目录>/` 下，**不将图片二进制提交到 Git 仓库**。
+- 与主站一致，绑定自定义域名后只需修改 `gallery/hugo.toml` 中的 `image_base_url` 一行即可全站切换。
+- `gallery/content/<相册名>/index.md` 示例：
+  ```yaml
+  ---
+  title: "相册标题"
+  date: 2026-11-29
+  description: "相册简介（支持 Markdown）"
+  weight: 10
+  # params:
+  #   private: true   # 设为 true 可从公开列表与 RSS 中隐藏，仅通过直链访问
+  params:
+    photos:
+      - src: gallery/my-album/01-full.webp
+        thumb: gallery/my-album/01-thumb.webp
+        title: "图片说明（灯箱中展示）"
+        width: 1600
+        height: 1200
+        thumb_width: 600
+        thumb_height: 450
+        color: "#556677"
+        cover: true   # 指定该图作为相册封面
+  ---
+  ```
 
-### 3. 本地预览、全站构建与上游升级
+### 3. 本地预览、CI 与全站构建
 
+- **依赖说明**：`hugo-theme-gallery` 使用 Dart Sass 编译样式，GitHub Actions（`.github/workflows/deploy.yml` 与 `.github/workflows/test-deploy.yml`）已配置 `dart-sass-version: '1.108.2'`。
 - **单独预览相册子站**：`hugo server -s gallery`
 - **全站联合构建**（与 `.github/workflows/deploy.yml` 一致）：
   ```bash
@@ -111,4 +123,4 @@ description: "文章摘要（可选，不填则自动截取正文前段）"
   ```bash
   git submodule update --remote themes/hugo-theme-gallery
   ```
-  升级后对比 `themes/hugo-theme-gallery/layouts/partials/header.html` 与 `gallery/layouts/partials/header.html` 即可。
+  升级后对比 `gallery/layouts/partials/` 下被覆写的模板与上游差异并保留 `[CUSTOM START/END]` 块即可。

@@ -1,11 +1,43 @@
 {{/*
   [CUSTOM OVERRIDE]
   Upstream base: themes/hugo-theme-gallery/layouts/partials/gallery.html
-  Customization: Replace removed Image.Exif with Hugo 0.155+ Image.Meta (compatible with Hugo 0.170.1).
-  Upgrade guide: Diff against upstream gallery.html; drop this override once upstream migrates from .Exif to .Meta.
+  Customization:
+    1. Support remote R2 photos defined in front matter params.photos (with fallback to local .Resources).
+    2. Replace removed Image.Exif with Hugo 0.155+ Image.Meta (compatible with Hugo 0.170.1).
+  Upgrade guide: Diff against upstream gallery.html and preserve both [CUSTOM] blocks.
 */}}
 <section class="gallery">
   <div id="gallery" style="visibility: hidden; height: 1px; overflow: hidden">
+    <!-- [CUSTOM START: Render remote R2 photos when params.photos is provided] -->
+    {{ $remotePhotos := slice }}
+    {{ with .Params.photos }}
+      {{ $remotePhotos = where . "hidden" "ne" true }}
+    {{ end }}
+    {{ if gt (len $remotePhotos) 0 }}
+      {{ range $photo := $remotePhotos }}
+        {{ $fullURL := partial "r2-url.html" $photo.src }}
+        {{ $thumbURL := partial "r2-url.html" ($photo.thumb | default $photo.src) }}
+        {{ $fw := int ($photo.width | default 1600) }}
+        {{ $fh := int ($photo.height | default 1200) }}
+        {{ $tw := int ($photo.thumb_width | default $fw) }}
+        {{ $th := int ($photo.thumb_height | default $fh) }}
+        {{ $color := $photo.color | default "transparent" }}
+        {{ $title := $photo.title | default "" }}
+        {{ $target := path.Base $photo.src | urlize }}
+        <a class="gallery-item" href="{{ $fullURL }}" data-pswp-src="{{ $fullURL }}" data-pswp-width="{{ $fw }}" data-pswp-height="{{ $fh }}" data-pswp-target="{{ $target }}" title="{{ $title }}" itemscope itemtype="https://schema.org/ImageObject" style="aspect-ratio: {{ $tw }} / {{ $th }}">
+          <figure style="background-color: {{ $color }}; aspect-ratio: {{ $tw }} / {{ $th }}">
+            <img class="lazyload" width="{{ $tw }}" height="{{ $th }}" data-src="{{ $thumbURL }}" alt="{{ $title }}" />
+          </figure>
+          <meta itemprop="contentUrl" content="{{ $fullURL }}" />
+          {{ with site.Params.Author }}
+            <span itemprop="creator" itemtype="https://schema.org/Person" itemscope>
+              <meta itemprop="name" content="{{ site.Params.Author.name }}" />
+            </span>
+          {{ end }}
+        </a>
+      {{ end }}
+    {{ else }}
+    <!-- [CUSTOM END] -->
     {{ $images := slice }}
     {{ range $image := where (.Resources.ByType "image") "Params.hidden" "ne" true }}
       {{ $title := "" }}
@@ -55,6 +87,7 @@
           </span>
         {{ end }}
       </a>
+    {{ end }}
     {{ end }}
   </div>
 </section>

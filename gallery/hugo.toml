@@ -15,6 +15,8 @@ timeout = "120s"
   defaultTheme = "dark"
   title = "光影相册"
   description = "光影与瞬间的记录 — 第五境界"
+  # [CUSTOM] R2 image CDN base URL (swap to custom domain later in 1 line)
+  image_base_url = "https://pub-a80aac1fb8b84d5abe68dbc941815dae.r2.dev"
   [params.author]
     name = "ProGress"
   [params.socialIcons]

@@ -1,0 +1,12 @@
+{{/*
+  [CUSTOM]
+  Resolve relative R2 object keys (e.g. "gallery/...") using site.Params.image_base_url.
+  Passes full http(s):// or root-relative / URLs through unchanged.
+*/}}
+{{- $url := . -}}
+{{- if and $url (not (or (hasPrefix $url "http://") (hasPrefix $url "https://") (hasPrefix $url "/"))) -}}
+  {{- with site.Params.image_base_url -}}
+    {{- $url = printf "%s/%s" (strings.TrimRight "/" .) (strings.TrimLeft "/" $url) -}}
+  {{- end -}}
+{{- end -}}
+{{- return $url -}}
