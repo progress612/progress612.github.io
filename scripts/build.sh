@@ -24,16 +24,19 @@ else
   hugo --minify
 fi
 
-# Ensure Dart Sass is available for hugo-theme-gallery
-if ! command -v sass >/dev/null 2>&1; then
+# Ensure standalone Dart Sass is first in PATH (Cloudflare Pages v2 has an incompatible preinstalled sass)
+if [[ "${CF_PAGES:-}" == "1" ]] || ! command -v sass >/dev/null 2>&1; then
   DART_SASS_VERSION="1.108.2"
   DART_SASS_ARCHIVE="/tmp/dart-sass-${DART_SASS_VERSION}.tar.gz"
+  mkdir -p "${HOME}/.local"
   curl -fsSL "https://github.com/sass/dart-sass/releases/download/${DART_SASS_VERSION}/dart-sass-${DART_SASS_VERSION}-linux-x64.tar.gz" -o "$DART_SASS_ARCHIVE"
-  rm -rf /tmp/dart-sass
-  tar -xzf "$DART_SASS_ARCHIVE" -C /tmp
+  rm -rf "${HOME}/.local/dart-sass"
+  tar -xzf "$DART_SASS_ARCHIVE" -C "${HOME}/.local"
   rm -f "$DART_SASS_ARCHIVE"
-  export PATH="/tmp/dart-sass:$PATH"
+  chmod -R a+rX "${HOME}/.local/dart-sass"
+  export PATH="${HOME}/.local/dart-sass:$PATH"
 fi
+echo "Using sass: $(command -v sass) ($(sass --version))"
 
 # Build gallery sub-site into public/gallery
 if [[ -n "$GALLERY_BASE_URL" ]]; then
