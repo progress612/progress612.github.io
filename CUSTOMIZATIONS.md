@@ -112,7 +112,7 @@ description: "文章摘要（可选，不填则自动截取正文前段）"
 
 ### 3. 本地预览、CI 与全站构建
 
-- **依赖说明**：`hugo-theme-gallery` 使用 Dart Sass 编译样式，GitHub Actions（`.github/workflows/deploy.yml` 与 `.github/workflows/test-deploy.yml`）已配置 `dart-sass-version: '1.108.2'`。
+- **依赖说明**：`hugo-theme-gallery` 使用 Dart Sass 编译样式，GitHub Actions（`.github/workflows/deploy.yml` 与 `.github/workflows/test-deploy.yml`）已配置 `dart-sass-version: '1.108.2'`；Cloudflare Pages 通过 [scripts/build.sh](scripts/build.sh) 自动安装 Dart Sass 并联合构建主站与 `/gallery/`（自动适配 `progress-website.pages.dev` 与预览域名）。
 - **单独预览相册子站**：`hugo server -s gallery`
 - **全站联合构建**（与 `.github/workflows/deploy.yml` 一致）：
   ```bash
