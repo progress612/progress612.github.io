@@ -6,13 +6,19 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/r2/*"]
   },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "gtedu-guestbook-db",
       "database_id": "e4b5ed2b-7dc3-4d56-a8be-973eecd00d4f"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "EXAM_ASSETS",
+      "bucket_name": "gtedu-exam-assets"
     }
   ],
   "observability": {

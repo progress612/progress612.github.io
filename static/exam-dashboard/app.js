@@ -1,7 +1,12 @@
 (function () {
   "use strict";
 
-  const ASSET_BASE = "https://pub-20723960b1b2450c8623c91922a0f622.r2.dev/";
+  const ASSET_BASE =
+    location.hostname.endsWith(".pages.dev") || location.hostname.endsWith(".workers.dev")
+      ? "/r2/"
+      : location.hostname === "localhost" || location.hostname === "127.0.0.1"
+        ? "https://pub-20723960b1b2450c8623c91922a0f622.r2.dev/"
+        : "https://progress-website.pages.dev/r2/";
 
   const STORAGE_KEYS = {
     gk: "gtedu_gk_progress",
@@ -3742,7 +3747,15 @@
 
         ${
           st.noteEdition === "coach"
-            ? `<div class="markmap-box"><svg id="cpa-markmap-svg"></svg></div>`
+            ? `<div class="markmap-toolbar">
+                <span class="muted" style="font-size:12px;">思维导图视图（支持滚轮缩放 / 拖拽平移 / 点击节点展开）</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-expand-all">展开全部</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fold-2">折叠至2级</button>
+                  <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fit">适应画布</button>
+                </div>
+              </div>
+              <div class="markmap-box"><svg id="cpa-markmap-svg"></svg></div>`
             : `<div class="socratic-hint" style="margin-bottom:10px;">🧠 <strong>主动回忆提示</strong>：先合书口述或默写 <code>[___]</code> 挖空处，再切换「完整版」对照思维导图复盘。</div>`
         }
 
@@ -3760,7 +3773,16 @@
     `;
 
     if (st.noteEdition === "coach") {
-      renderMarkmapIntoSvg("cpa-markmap-svg", activeMd);
+      renderMarkmapIntoSvg("cpa-markmap-svg", activeMd, st.noteScope === "fullbook" ? 2 : 3);
+      document.getElementById("cpa-mm-expand-all")?.addEventListener("click", () => {
+        if (window.__gteduMarkmap) setMarkmapFold(window.__gteduMarkmap, 0);
+      });
+      document.getElementById("cpa-mm-fold-2")?.addEventListener("click", () => {
+        if (window.__gteduMarkmap) setMarkmapFold(window.__gteduMarkmap, 2);
+      });
+      document.getElementById("cpa-mm-fit")?.addEventListener("click", () => {
+        window.__gteduMarkmap?.fit();
+      });
     }
 
     document.getElementById("cpa-note-scope")?.addEventListener("change", (e) => {
@@ -3778,7 +3800,7 @@
       USER_DATA.cpaNotesCustom[noteKey] = val;
       saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
       syncUnifiedLocalData();
-      if (st.noteEdition === "coach") renderMarkmapIntoSvg("cpa-markmap-svg", val);
+      if (st.noteEdition === "coach") renderMarkmapIntoSvg("cpa-markmap-svg", val, st.noteScope === "fullbook" ? 2 : 3);
       showToast("💾 结构化笔记已保存到本地浏览器（可在右上角「个人数据」统一导出）");
     });
     document.getElementById("cpa-note-download")?.addEventListener("click", () => {
@@ -3800,7 +3822,25 @@
     });
   }
 
-  function renderMarkmapIntoSvg(svgId, mdText) {
+  function setMarkmapFold(mm, foldLevel) {
+    if (!mm || !mm.state?.data) return;
+    function walk(node, depth) {
+      if (!node) return;
+      node.payload = node.payload || {};
+      node.payload.fold = foldLevel === 0 ? 0 : depth >= foldLevel ? 1 : 0;
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) walk(ch, depth + 1);
+      }
+    }
+    walk(mm.state.data, 0);
+    Promise.resolve(mm.renderData()).then(() => {
+      try {
+        mm.fit();
+      } catch (_) {}
+    });
+  }
+
+  function renderMarkmapIntoSvg(svgId, mdText, initialExpandLevel = 3) {
     const svgEl = document.getElementById(svgId);
     if (!svgEl) return;
     try {
@@ -3808,7 +3848,11 @@
         const transformer = new window.markmap.Transformer();
         const { root } = transformer.transform(mdText || "");
         svgEl.innerHTML = "";
-        window.markmap.Markmap.create(svgEl, { initialExpandLevel: 2, autoFit: true }, root);
+        window.__gteduMarkmap = window.markmap.Markmap.create(
+          svgEl,
+          { initialExpandLevel, autoFit: true },
+          root
+        );
         return;
       }
     } catch (_) {}
