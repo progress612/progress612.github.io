@@ -12,7 +12,7 @@
 
     <header class="topbar">
       <div class="topbar-left">
-        <a class="back-link" href="/exam-dashboard-intro/" title="查看产品介绍页">← 产品介绍</a>
+        <a class="back-link" href="/exam-dashboard-intro/" title="查看看板介绍页">← 看板介绍</a>
         <a class="back-link" href="/" title="回到个人网站首页">首页</a>
         <div class="brand">
           <span class="brand-icon" aria-hidden="true">🎯</span>
@@ -31,7 +31,7 @@
         </div>
         <div class="topbar-actions">
           <button type="button" class="btn btn-ghost btn-sm" id="btn-personal-data" title="统一管理个人进度、题目笔记、自定义归属与结构化笔记">💾 个人数据</button>
-          <button type="button" class="btn btn-accent btn-sm" id="btn-guestbook" title="查看大家鼓励留言、功能建议与项目支持">💬 留言板与打赏</button>
+          <button type="button" class="btn btn-accent btn-sm" id="btn-guestbook" title="查看大家鼓励留言与功能建议">💬 留言板</button>
         </div>
       </div>
     </header>
@@ -78,8 +78,8 @@
       <div class="modal-card modal-xl">
         <div class="modal-header">
           <div>
-            <h2 id="guestbook-title">💬 留言板与项目支持</h2>
-            <p class="modal-sub">把大家的鼓励与功能建议留在这里，一起把 CPA / 高考科学应试工具打磨得更好。</p>
+            <h2 id="guestbook-title">💬 留言板</h2>
+            <p class="modal-sub">把大家的鼓励与功能建议留在这里，一起把科学应试工具打磨得更好。</p>
           </div>
           <button type="button" class="modal-close" data-close-modal="guestbook-modal" aria-label="关闭">✕</button>
         </div>
@@ -138,17 +138,20 @@
             <h2 id="qmodal-title">真题精准直达</h2>
             <p class="modal-sub" id="qmodal-sub"></p>
           </div>
-          <button type="button" class="modal-close" data-close-modal="question-modal" aria-label="关闭">✕</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+            <button type="button" class="btn btn-primary btn-sm hidden" id="qmodal-fullscreen-btn">⛶ 全屏定位至分层分类</button>
+            <button type="button" class="modal-close" data-close-modal="question-modal" aria-label="关闭">✕</button>
+          </div>
         </div>
         <div class="modal-body" id="qmodal-body"></div>
       </div>
     </div>
 
     <!-- 通用图片/解析灯箱 -->
-    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="高清原图预览">
+    <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="高清原图预览">
       <div class="lightbox-backdrop"></div>
-      <div class="lightbox-dialog">
-        <div class="lightbox-head">
+      <div class="lightbox-panel">
+        <div class="lightbox-header">
           <span id="lightbox-title" class="lightbox-title">高清原图</span>
           <button type="button" class="btn btn-primary btn-sm" id="lightbox-close">关闭 (Esc)</button>
         </div>
