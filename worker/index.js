@@ -1,7 +1,7 @@
 const ALLOWED_ORIGINS = new Set([
   "https://progress612.github.io",
   "https://progress-website.pages.dev",
-  "https://progress-website.progress612.workers.dev",
+  "https://gtedu.progress612.workers.dev",
 ]);
 
 function isAllowedOrigin(origin) {
@@ -23,7 +23,7 @@ function corsHeaders(request) {
   if (isAllowedOrigin(origin)) {
     headers["Access-Control-Allow-Origin"] = origin;
   } else {
-    headers["Access-Control-Allow-Origin"] = "https://progress-website.progress612.workers.dev";
+    headers["Access-Control-Allow-Origin"] = "https://gtedu.progress612.workers.dev";
   }
   return headers;
 }

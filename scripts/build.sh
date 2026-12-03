@@ -15,8 +15,8 @@ fi
 
 # Build main blog
 if [[ "${WORKERS_CI:-}" == "1" ]]; then
-  MAIN_BASE_URL="https://progress-website.progress612.workers.dev/"
-  GALLERY_BASE_URL="https://progress-website.progress612.workers.dev/gallery/"
+  MAIN_BASE_URL="https://gtedu.progress612.workers.dev/"
+  GALLERY_BASE_URL="https://gtedu.progress612.workers.dev/gallery/"
 elif [[ "${CF_PAGES:-}" == "1" ]]; then
   if [[ "${CF_PAGES_BRANCH:-}" == "main" ]]; then
     MAIN_BASE_URL="https://progress-website.pages.dev/"

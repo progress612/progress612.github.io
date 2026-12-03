@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "progress-website",
+  "name": "gtedu",
   "main": "worker/index.js",
   "compatibility_date": "2025-12-01",
   "assets": {
