@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Ensure Hugo Extended is available (e.g., in Cloudflare Workers Builds containers)
+if ! command -v hugo >/dev/null 2>&1; then
+  HUGO_VERSION="0.145.0"
+  HUGO_ARCHIVE="/tmp/hugo_extended_${HUGO_VERSION}_linux-amd64.tar.gz"
+  mkdir -p "${HOME}/.local/bin"
+  curl -fsSL "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_extended_${HUGO_VERSION}_linux-amd64.tar.gz" -o "$HUGO_ARCHIVE"
+  tar -xzf "$HUGO_ARCHIVE" -C "${HOME}/.local/bin" hugo
+  rm -f "$HUGO_ARCHIVE"
+  chmod +x "${HOME}/.local/bin/hugo"
+  export PATH="${HOME}/.local/bin:$PATH"
+fi
+
 # Build main blog
-if [[ "${CF_PAGES:-}" == "1" ]]; then
+if [[ "${WORKERS_CI:-}" == "1" ]]; then
+  MAIN_BASE_URL="https://progress-website.progress612.workers.dev/"
+  GALLERY_BASE_URL="https://progress-website.progress612.workers.dev/gallery/"
+elif [[ "${CF_PAGES:-}" == "1" ]]; then
   if [[ "${CF_PAGES_BRANCH:-}" == "main" ]]; then
     MAIN_BASE_URL="https://progress-website.pages.dev/"
     GALLERY_BASE_URL="https://progress-website.pages.dev/gallery/"
@@ -25,7 +40,7 @@ else
 fi
 
 # Ensure standalone Dart Sass is first in PATH (Cloudflare Pages v2 has an incompatible preinstalled sass)
-if [[ "${CF_PAGES:-}" == "1" ]] || ! command -v sass >/dev/null 2>&1; then
+if [[ "${CF_PAGES:-}" == "1" || "${WORKERS_CI:-}" == "1" ]] || ! command -v sass >/dev/null 2>&1; then
   DART_SASS_VERSION="1.108.2"
   DART_SASS_ARCHIVE="/tmp/dart-sass-${DART_SASS_VERSION}.tar.gz"
   mkdir -p "${HOME}/.local"

@@ -1,27 +1,24 @@
-<!DOCTYPE html>
-<html lang="zh-Hans">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <title>GT EDU · 科学应试结构化真题看板</title>
-  <script>
-    if (!location.pathname.endsWith('/') && !location.pathname.endsWith('.html')) {
-      location.replace(location.pathname + '/' + location.search + location.hash);
-    }
-  </script>
-  <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/lxgw-wenkai-screen-webfont/1.7.0/style.css" media="print" onload="this.media='all'" />
-  <link rel="stylesheet" href="./styles.css" />
-</head>
-<body>
-  <div id="app-shell">
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GT EDU · 应试看板 (Exam Dashboard)</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
     <header class="topbar">
       <div class="topbar-left">
-        <a class="back-link" href="/" title="回到个人网站首页">← 返回第五境界</a>
+        <a class="back-link" href="/exam-dashboard-intro/" title="查看产品介绍页">← 产品介绍</a>
+        <a class="back-link" href="/" title="回到个人网站首页">首页</a>
         <div class="brand">
           <span class="brand-icon" aria-hidden="true">🎯</span>
           <div>
-            <h1>GT EDU · 科学应试结构化真题看板</h1>
+            <h1>GT EDU · 应试看板</h1>
+            <p class="brand-couplet">Exam Dashboard ｜ 逢难不避躬身解，遇事求真着力行</p>
             <p class="brand-sub" id="subject-caption">正在初始化双科目结构化数据...</p>
           </div>
         </div>
@@ -29,47 +26,145 @@
 
       <div class="topbar-right">
         <div class="seg-switch" role="tablist" aria-label="切换考试科目">
-          <button type="button" class="seg-btn active" data-subject="gk">📐 高考数学（十年百卷）</button>
-          <button type="button" class="seg-btn" data-subject="cpa">📊 CPA 会计（真题+教材例题）</button>
+          <button type="button" class="seg-btn active" data-subject="cpa">📊 CPA 会计（真题+教材例题）</button>
+          <button type="button" class="seg-btn" data-subject="gk">📐 高考数学（十年百卷）</button>
         </div>
-        <div class="backup-actions">
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-export-progress" title="将浏览器本地做题状态导出为 JSON 备份">💾 导出进度</button>
-          <label class="btn btn-ghost btn-sm file-btn" title="从 JSON 文件恢复做题状态">
-            📂 导入进度
-            <input type="file" id="input-import-progress" accept=".json,application/json" hidden />
-          </label>
+        <div class="topbar-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-personal-data" title="统一管理个人进度、题目笔记、自定义归属与结构化笔记">💾 个人数据</button>
+          <button type="button" class="btn btn-accent btn-sm" id="btn-guestbook" title="查看大家鼓励留言、功能建议与项目支持">💬 留言板与打赏</button>
         </div>
       </div>
     </header>
 
-    <main class="main-container">
+    <main class="page-wrap">
       <div id="loading-banner" class="loading-banner">
-        <div class="spinner" id="loading-spinner"></div>
-        <div id="loading-status">正在加载结构化题库与分类索引，请稍候...</div>
+        <div id="loading-spinner" class="spinner"></div>
+        <span id="loading-status">正在初始化双科目结构化数据...</span>
       </div>
-      <div id="gk-root" class="subject-root" hidden></div>
-      <div id="cpa-root" class="subject-root" hidden></div>
+      <section id="cpa-root"></section>
+      <section id="gk-root" hidden></section>
     </main>
-  </div>
 
-  <div id="toast-container" class="toast-container" aria-live="polite"></div>
-
-  <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="原题高清大图预览">
-    <div class="lightbox-backdrop"></div>
-    <div class="lightbox-panel">
-      <div class="lightbox-header">
-        <span id="lightbox-title" class="lightbox-title">原题预览</span>
-        <button type="button" id="lightbox-close" class="btn btn-ghost btn-sm">✕ 关闭 (ESC)</button>
-      </div>
-      <div class="lightbox-body">
-        <img id="lightbox-img" src="" alt="原题高清大图" />
+    <!-- 统一个人数据管理弹窗 -->
+    <div id="personal-data-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="personal-data-title">
+      <div class="modal-card modal-md">
+        <div class="modal-header">
+          <div>
+            <h2 id="personal-data-title">💾 个人数据中心（本地自享 · 浏览器持久化）</h2>
+            <p class="modal-sub">包含：做题进度、题目感悟笔记、个人微调归属分类、以及编辑后的结构化笔记。</p>
+          </div>
+          <button type="button" class="modal-close" data-close-modal="personal-data-modal" aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="data-disclaimer">
+            ⚠️ <strong>温馨提示：目前看板更新较频，请及时下载保存好自己的数据。</strong>
+            <span>当前所有个人数据默认保存在本机浏览器的 localStorage 中；更换设备、清理缓存或版本升级前，请先导出 JSON 备份。</span>
+          </div>
+          <div id="personal-data-stats" class="data-stats-grid"></div>
+          <div class="data-actions-row">
+            <button type="button" class="btn btn-primary" id="btn-export-unified">⬇️ 导出个人完整数据 (.json)</button>
+            <label class="btn btn-ghost file-btn">
+              📂 导入个人数据 (.json)
+              <input type="file" id="input-import-unified" accept=".json,application/json" hidden />
+            </label>
+            <button type="button" class="btn btn-danger-ghost" id="btn-reset-unified">🗑️ 清空本地数据</button>
+          </div>
+        </div>
       </div>
     </div>
-  </div>
 
-  <div id="print-sheet" class="print-sheet" aria-hidden="true"></div>
+    <!-- 留言板与打赏弹窗 -->
+    <div id="guestbook-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="guestbook-title">
+      <div class="modal-card modal-xl">
+        <div class="modal-header">
+          <div>
+            <h2 id="guestbook-title">💬 留言板与项目支持</h2>
+            <p class="modal-sub">把大家的鼓励与功能建议留在这里，一起把 CPA / 高考科学应试工具打磨得更好。</p>
+          </div>
+          <button type="button" class="modal-close" data-close-modal="guestbook-modal" aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body guestbook-grid">
+          <section class="guestbook-left">
+            <div id="gb-auth-box" class="gb-auth-box"></div>
+            <form id="gb-post-form" class="gb-post-form hidden">
+              <div class="gb-form-row">
+                <select id="gb-category" class="gb-select">
+                  <option value="鼓励留言">鼓励留言</option>
+                  <option value="功能建议">功能建议</option>
+                </select>
+                <span id="gb-char-count" class="gb-char-count">0 / 500</span>
+              </div>
+              <textarea id="gb-content" class="gb-textarea" rows="3" maxlength="500" placeholder="写下你的备考感悟、鼓励大家的话，或希望新增的功能建议..."></textarea>
+              <div class="gb-form-actions">
+                <button type="submit" class="btn btn-primary btn-sm" id="gb-submit-btn">发布留言</button>
+              </div>
+            </form>
+            <div id="gb-messages-list" class="gb-messages-list">
+              <p class="muted">正在加载留言板...</p>
+            </div>
+          </section>
 
-  <script src="./vendor/echarts.min.js"></script>
-  <script src="./app.js"></script>
-</body>
+          <aside class="guestbook-right">
+            <div class="reward-panel">
+              <h3>☕ 支持本项目（「营业外收入」）</h3>
+              <p class="reward-copy">看板可免费使用，希望能帮你在孤独CPA路上，少走一点弯路。你的打赏将直接计入本项目的‘营业外收入’，用于贴补域名、咖啡因与熬夜损耗，大家加油。</p>
+              <div class="qr-grid">
+                <div class="qr-card qr-wechat">
+                  <div class="qr-card-badge">微信赞赏</div>
+                  <div class="qr-frame">
+                    <img src="./assets/微信收款码.png" alt="微信赞赏收款码" loading="lazy" />
+                  </div>
+                  <span class="qr-tip">打开微信扫一扫</span>
+                </div>
+                <div class="qr-card qr-alipay">
+                  <div class="qr-card-badge">支付宝打赏</div>
+                  <div class="qr-frame">
+                    <img src="./assets/支付宝收款码.jpg" alt="支付宝打赏收款码" loading="lazy" />
+                  </div>
+                  <span class="qr-tip">打开支付宝扫一扫</span>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <!-- 原位真题精准直达弹窗 -->
+    <div id="question-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="qmodal-title">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <div>
+            <h2 id="qmodal-title">真题精准直达</h2>
+            <p class="modal-sub" id="qmodal-sub"></p>
+          </div>
+          <button type="button" class="modal-close" data-close-modal="question-modal" aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body" id="qmodal-body"></div>
+      </div>
+    </div>
+
+    <!-- 通用图片/解析灯箱 -->
+    <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="高清原图预览">
+      <div class="lightbox-backdrop"></div>
+      <div class="lightbox-dialog">
+        <div class="lightbox-head">
+          <span id="lightbox-title" class="lightbox-title">高清原图</span>
+          <button type="button" class="btn btn-primary btn-sm" id="lightbox-close">关闭 (Esc)</button>
+        </div>
+        <div class="lightbox-body">
+          <img id="lightbox-img" alt="原图预览" />
+        </div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" aria-live="polite"></div>
+
+    <script src="./vendor/echarts.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/markmap-lib@0.17.2/dist/browser/index.iife.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/markmap-view@0.17.2/dist/browser/index.min.js" defer></script>
+    <script src="./guestbook.js" defer></script>
+    <script src="./app.js" defer></script>
+  </body>
 </html>

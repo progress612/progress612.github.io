@@ -76,8 +76,8 @@ home = ["HTML", "RSS"]
     title = "公考心得 Slide"
     href = "/SUSTech-Exam-Killer.html"
   [[params.additional_menus]]
-    title = "🎯 真题看板"
-    href = "/exam-dashboard/"
+    title = "🎯 应试看板"
+    href = "/exam-dashboard-intro/"
   [[params.additional_menus]]
     title = "ABOUT"
     href = "/about/"

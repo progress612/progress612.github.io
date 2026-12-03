@@ -7,6 +7,10 @@
     gk: "gtedu_gk_progress",
     cpa: "gtedu_cpa_progress",
     cpaEx: "gtedu_cpa_ex_progress",
+    notes: "gtedu_question_notes_v1",
+    kpOverrides: "gtedu_cpa_kp_overrides_v1",
+    cpaNotesCustom: "gtedu_cpa_notes_custom_v1",
+    unified: "gtedu_user_data_v2",
   };
 
   const SORT_OPTIONS = [
@@ -59,6 +63,9 @@
     cpaTax: null,
     cpaData: null,
     cpaExamples: null,
+    cpaTree: null,
+    cpaExamMap: null,
+    cpaNotes: null,
   };
 
   const LOADED_SUBJECTS = { gk: false, cpa: false };
@@ -69,10 +76,16 @@
     cpaEx: loadStorageMap(STORAGE_KEYS.cpaEx),
   };
 
+  const USER_DATA = {
+    questionNotes: loadStorageMap(STORAGE_KEYS.notes),
+    cpaKpOverrides: loadStorageMap(STORAGE_KEYS.kpOverrides),
+    cpaNotesCustom: loadStorageMap(STORAGE_KEYS.cpaNotesCustom),
+  };
+
   const CHARTS = new Map();
 
   const STATE = {
-    subject: location.hash === "#cpa" ? "cpa" : "gk",
+    subject: location.hash === "#gk" ? "gk" : "cpa",
     gk: {
       tab: "dash",
       dash: {
@@ -2062,7 +2075,44 @@
     return base;
   }
 
-  function cpaCardExtrasHtml(q, tmaps, parentMap) {
+  function getEffectiveCpaKps(q) {
+    const ov = USER_DATA.cpaKpOverrides[q.question_id];
+    const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
+    if (ov && Array.isArray(ov.kp_ids) && ov.kp_ids.length) {
+      return ov.kp_ids.map((id, idx) => {
+        const base = (q.knowledge_points || []).find((k) => k.kp_id === id);
+        if (base) return { ...base, role: idx === 0 ? "主考点" : "综合考点" };
+        const t = treeKps[id] || {};
+        return {
+          kp_id: id,
+          role: idx === 0 ? "主考点" : "综合考点",
+          chapter_id: t.chapter_id || q.chapter_id,
+          chapter_name: t.chapter_name || q.chapter_name,
+          section_title: t.section_title || "",
+          kp_title: t.kp_title || id,
+          short_path: t.short_path || `${t.chapter_id || ""} ${t.kp_title || id}`,
+          textbook_exact_pages: t.textbook_pages || q.textbook_exact_pages || [],
+          textbook_excerpts: [],
+          similar_questions: q.similar_questions || [],
+        };
+      });
+    }
+    if (Array.isArray(q.knowledge_points) && q.knowledge_points.length) {
+      return q.knowledge_points;
+    }
+    return [
+      {
+        kp_id: q.primary_kp_id || q.l3_id || "",
+        role: "主考点",
+        short_path: q.primary_kp_path || `${q.chapter_id} › ${q.l3_id}`,
+        textbook_exact_pages: q.textbook_exact_pages || [],
+        textbook_excerpts: q.textbook_excerpts || [],
+        similar_questions: q.similar_questions || [],
+      },
+    ];
+  }
+
+  function cpaCardExtrasHtml(q, tmaps, parentMap, viewMode = "stu") {
     const u = tmaps.l2[q.l2_id] || {};
     const anPages = q.analysis_pages || [];
     const anImgs = q.analysis_imgs || [];
@@ -2074,37 +2124,11 @@
     const startP = u.textbook_start_page || 1;
     const endP = u.textbook_end_page || startP;
 
-    let anBlock = "";
-    if (anImgs.length) {
-      const lazyItems = anImgs.map((img, i) => ({
-        img,
-        caption: `《2024会计五年真题详解》第 ${anPages[i] || i + 1} 页`,
-      }));
-      anBlock = `
-        <details class="inner-fold" data-lazy-gallery data-lazy-items="${esc(JSON.stringify(lazyItems))}">
-          <summary>📖 查看《2024会计五年真题详解》原页（${esc(anRange)}）</summary>
-          <div class="inner-fold-body">
-            <div class="q-meta">高清原书扫描页（直接查看命题人考点地图、审题要点与陷阱提示，无OCR错字）：</div>
-            <div class="lazy-slot"><div class="q-meta">正在加载官方详解原页...</div></div>
-          </div>
-        </details>
-      `;
-    }
-
-    const tbBlock = `
-      <details class="inner-fold" data-tb-browser data-tb-start="${startP}" data-tb-end="${endP}" data-tb-name="${esc(u.name || "")}">
-        <summary>📕 翻看 2026 官方教材对应章（p.${startP}–${endP}）</summary>
-        <div class="inner-fold-body">
-          <div class="tb-browser-slot"><div class="q-meta">展开后可按页码翻看 2026 官方教材原页...</div></div>
-        </div>
-      </details>
-    `;
-
     let parentBlock = "";
     if (q.is_sub_question && q.parent_question_id && parentMap[q.parent_question_id]) {
       const pq = parentMap[q.parent_question_id];
       parentBlock = `
-        <details class="inner-fold">
+        <details class="inner-fold" style="margin-bottom:8px;">
           <summary>📄 查看所属完整大题全部背景与资料（${pq.year}年 ${esc(pq.qtype)}第${pq.sec_qno}题 · 共${fmtNum(pq.points, 1)}分）</summary>
           <div class="inner-fold-body">
             <div class="readable-text">${esc(pq.stem)}</div>
@@ -2113,24 +2137,124 @@
       `;
     }
 
+    const kps = getEffectiveCpaKps(q);
+    const activeKp = kps[0];
+    const kpExactPages = activeKp.textbook_exact_pages && activeKp.textbook_exact_pages.length ? activeKp.textbook_exact_pages : q.textbook_exact_pages || [];
+    const tbRangeTxt = kpExactPages.length ? `p.${kpExactPages.join(", p.")}` : `p.${startP}–${endP}`;
+    const tbStartUse = kpExactPages.length ? kpExactPages[0] : startP;
+    const tbEndUse = kpExactPages.length ? kpExactPages[kpExactPages.length - 1] : endP;
+    const excerpts = (activeKp.textbook_excerpts && activeKp.textbook_excerpts.length ? activeKp.textbook_excerpts : q.textbook_excerpts || []).slice(0, 3);
+    const simList = activeKp.similar_questions && activeKp.similar_questions.length ? activeKp.similar_questions : q.similar_questions || [];
+    const simQids = simList.map((s) => s.qid).filter(Boolean);
+
+    let kpSelectorHtml = `
+      <div class="cpa-kp-bar">
+        <strong>🎯 关联知识点（${kps.length}项）</strong>
+        <select class="cpa-kp-select" data-kp-select="${esc(q.question_id)}">
+          ${kps
+            .map(
+              (kp, idx) =>
+                `<option value="${idx}">[${esc(kp.role || (idx === 0 ? "主考点" : "综合考点"))}] ${esc(kp.short_path || kp.kp_title || kp.kp_id)}</option>`
+            )
+            .join("")}
+        </select>
+      </div>
+    `;
+
+    const anFoldHtml = anImgs.length
+      ? `
+        <details class="inner-fold" data-lazy-gallery data-lazy-items="${esc(
+          JSON.stringify(anImgs.map((img, i) => ({ img, caption: `《2024会计五年真题详解》第 ${anPages[i] || i + 1} 页` })))
+        )}">
+          <summary>📖 查看《真题详解》原页（${esc(anRange)}）</summary>
+          <div class="inner-fold-body">
+            <div class="lazy-slot"><div class="q-meta">正在加载官方详解原页...</div></div>
+          </div>
+        </details>`
+      : `<div class="inner-fold"><summary>📖 暂无《真题详解》页码</summary></div>`;
+
+    const tbFoldHtml = `
+      <details class="inner-fold" data-tb-browser data-tb-start="${tbStartUse}" data-tb-end="${tbEndUse}" data-tb-name="${esc(u.name || "")}">
+        <summary data-kp-tb-summary="${esc(q.question_id)}">📕 查看 2026 教材（${esc(tbRangeTxt)}）</summary>
+        <div class="inner-fold-body">
+          <div data-kp-excerpts="${esc(q.question_id)}" style="margin-bottom:8px;">
+            ${
+              excerpts.length
+                ? excerpts.map((ex) => `<blockquote style="margin:4px 0;padding:6px 10px;background:#f8fafc;border-left:3px solid #3b82f6;font-size:12.5px;">${esc(ex)}</blockquote>`).join("")
+                : `<div class="q-meta">可翻看下方 2026 官方教材原页：</div>`
+            }
+          </div>
+          <div class="tb-browser-slot"><div class="q-meta">展开后可按页码翻看 2026 官方教材原页...</div></div>
+        </div>
+      </details>
+    `;
+
+    const simBtnHtml = simQids.length
+      ? `<div class="inner-fold" style="padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+           <span style="font-size:13px;font-weight:600;color:#1e293b;">🔗 相似真题跳转（${simQids.length}题）</span>
+           <button type="button" class="btn btn-sm btn-primary" data-kp-sim-btn="${esc(q.question_id)}" data-jump-qids="${esc(simQids.join(","))}" data-jump-title="${esc(formatCpaTitle(q, false))} · 相似真题">弹窗查看相似真题 →</button>
+         </div>`
+      : `<div class="inner-fold" style="padding:8px 12px;color:#64748b;font-size:13px;">🔗 相似真题跳转（当前知识点暂无关联）</div>`;
+
+    const savedNote = USER_DATA.questionNotes[q.question_id] || "";
+    const noteBoxHtml = `
+      <div class="cpa-note-box" style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <strong style="font-size:12.5px;">✏️ 个人感悟与错因笔记（本地保存）</strong>
+          <button type="button" class="btn btn-sm btn-ghost" data-save-qnote="${esc(q.question_id)}">💾 保存笔记</button>
+        </div>
+        <textarea class="gb-textarea" rows="2" data-qnote-input="${esc(q.question_id)}" placeholder="记录本题易错分录、口径陷阱或个人感悟...">${esc(savedNote)}</textarea>
+      </div>
+    `;
+
+    let overrideHtml = "";
+    if (viewMode === "coach" && DATA.cpaTree && DATA.cpaTree.kps_by_id) {
+      const allKps = Object.values(DATA.cpaTree.kps_by_id);
+      const curMain = activeKp.kp_id || "";
+      const curSecStr = kps
+        .slice(1)
+        .map((k) => k.kp_id)
+        .join(", ");
+      overrideHtml = `
+        <details class="inner-fold" style="margin-top:8px;">
+          <summary>🛠️ 微调本题归属知识点（本地保存至个人数据）</summary>
+          <div class="inner-fold-body">
+            <div style="display:grid;gap:8px;">
+              <label style="font-size:12.5px;">主考点：
+                <select class="cpa-kp-select" data-ov-main="${esc(q.question_id)}" style="width:100%;margin-top:4px;">
+                  ${allKps
+                    .map((k) => `<option value="${esc(k.kp_id)}" ${k.kp_id === curMain ? "selected" : ""}>${esc(k.chapter_id)} · ${esc(k.kp_title)} (${esc(k.kp_id)})</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label style="font-size:12.5px;">综合考点 ID（多个用英文逗号分隔，如 CH19-S04-K01）：
+                <input type="text" class="gb-input" style="width:100%;margin-top:4px;" data-ov-sec="${esc(q.question_id)}" value="${esc(curSecStr)}" />
+              </label>
+              <div>
+                <button type="button" class="btn btn-sm btn-primary" data-save-kp-ov="${esc(q.question_id)}">💾 保存本地归属调整</button>
+              </div>
+            </div>
+          </div>
+        </details>
+      `;
+    }
+
     return `
-      <div class="extras-stack">
+      ${parentBlock}
+      ${kpSelectorHtml}
+      <div class="cpa-grid-2x2">
         <details class="inner-fold">
           <summary>✅ 查看官方答案与分录</summary>
           <div class="inner-fold-body">
             <div class="readable-text">${esc(q.official_answer)}</div>
           </div>
         </details>
-        ${anBlock}
-        ${tbBlock}
-        ${parentBlock}
+        ${anFoldHtml}
+        ${tbFoldHtml}
+        ${simBtnHtml}
       </div>
-      <div class="q-meta">
-        <strong>考纲能力等级</strong>：<code>${esc(q.ability_level)}</code> ｜
-        <strong>难度</strong>：<code>${esc(q.difficulty_band)}</code> ｜
-        <strong>涉及跨章</strong>：<code>${esc((q.cross_chapters || []).join(", ") || "单章核心")}</code> ｜
-        <strong>考纲条文</strong>：${esc((q.syllabus_items || []).slice(0, 2).join("；") || "详见2026考纲")}
-      </div>
+      ${noteBoxHtml}
+      ${overrideHtml}
     `;
   }
 
@@ -2141,9 +2265,10 @@
 
     root.innerHTML = `
       <div class="subtabs">
-        <button type="button" class="subtab-btn ${st.tab === "dash" ? "active" : ""}" data-cpa-tab="dash">📊 考情占比与点击下钻看板</button>
+        <button type="button" class="subtab-btn ${st.tab === "dash" ? "active" : ""}" data-cpa-tab="dash">📊 考情占比、考点地图与点击下钻</button>
         <button type="button" class="subtab-btn ${st.tab === "prac" ? "active" : ""}" data-cpa-tab="prac">🏋️ 分层分类 CPA 真题集中练习</button>
         <button type="button" class="subtab-btn ${st.tab === "tb" ? "active" : ""}" data-cpa-tab="tb">📚 全书教材例题库（全30章·${exTotal}例）</button>
+        <button type="button" class="subtab-btn ${st.tab === "notes" ? "active" : ""}" data-cpa-tab="notes">📝 结构化笔记（全30章·Markmap）</button>
       </div>
       <div id="cpa-tab-body"></div>
     `;
@@ -2158,7 +2283,8 @@
 
     if (st.tab === "dash") renderCpaDash();
     else if (st.tab === "prac") renderCpaPrac();
-    else renderCpaTb();
+    else if (st.tab === "tb") renderCpaTb();
+    else renderCpaNotes();
   }
 
   function renderCpaDash() {
@@ -2319,6 +2445,8 @@
         <div class="kpi-card"><div class="kpi-label">单卷平均筛选分值</div><div class="kpi-value">${(sumPts / Math.max(nPapers, 1)).toFixed(1)} 分</div></div>
         <div class="kpi-card"><div class="kpi-label">3级综合实务能力占比</div><div class="kpi-value">${((l3Pts / Math.max(sumPts, 1e-9)) * 100).toFixed(1)}%</div></div>
       </div>
+
+      ${buildCpaExamMapSectionHtml()}
 
       <div class="breadcrumb-bar">
         <div class="crumbs">
@@ -2669,8 +2797,8 @@
             <div class="field-group" style="grid-column: span 2;">
               <span class="field-label">练习视图模式</span>
               <div class="chip-group">
-                <button type="button" class="chip ${p.mode === "stu" ? "active" : ""}" data-cpa-pmode="stu">🧑‍🎓 学生自练（隐藏答案）</button>
-                <button type="button" class="chip ${p.mode === "coach" ? "active" : ""}" data-cpa-pmode="coach">🧑‍🏫 教练全透视 & 组卷</button>
+                <button type="button" class="chip ${p.mode === "stu" ? "active" : ""}" data-cpa-pmode="stu">🧑‍🎓 自练视图（隐藏答案）</button>
+                <button type="button" class="chip ${p.mode === "coach" ? "active" : ""}" data-cpa-pmode="coach">🧑‍🏫 全透视 & 组卷视图</button>
               </div>
             </div>
           </div>
@@ -2781,7 +2909,7 @@
         const hdr = formatCpaTitle(q, p.mode !== "stu");
         const uinfo = tmaps.l2[q.l2_id] || {};
         const prompts = (uinfo.socratic_prompts || []).join(" ｜ ");
-        const extras = cpaCardExtrasHtml(q, tmaps, parentMap);
+        const extras = cpaCardExtrasHtml(q, tmaps, parentMap, p.mode);
         const bodyBlock =
           p.mode === "stu"
             ? `
@@ -3112,12 +3240,13 @@
         const relHtml =
           relIds.length === 0
             ? `<div class="q-meta">暂无直接关联的 2019–2023 真题。</div>`
-            : relIds
+            : `<div style="margin-bottom:10px;"><button type="button" class="btn btn-sm btn-primary" data-jump-qids="${esc(relIds.join(","))}" data-jump-title="${esc(ex.title)} · 关联历年真题">🪟 弹窗精练全部 ${relIds.length} 道关联真题</button></div>` +
+              relIds
                 .map((rqid) => {
                   const rq = qLookup[rqid];
                   if (!rq) return "";
                   const snippet = (rq.stem || "").length > 500 ? rq.stem.slice(0, 500) + "..." : rq.stem || "";
-                  return `<div style="margin-bottom:10px;"><strong>${esc(formatCpaTitle(rq, true))}</strong><div class="readable-text">${esc(snippet)}</div></div>`;
+                  return `<div style="margin-bottom:10px;"><strong>${esc(formatCpaTitle(rq, true))}</strong> <button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(rqid)}" data-jump-title="${esc(formatCpaTitle(rq, false))}">弹窗查看 →</button><div class="readable-text">${esc(snippet)}</div></div>`;
                 })
                 .join("");
 
@@ -3286,14 +3415,20 @@
       DATA.gkTax = gkTax;
       DATA.gkData = gkData;
     } else {
-      const [cpaTax, cpaData, cpaExamples] = await Promise.all([
+      const [cpaTax, cpaData, cpaExamples, cpaTree, cpaExamMap, cpaNotes] = await Promise.all([
         fetchJsonChecked("./data/cpa_taxonomy.json"),
         fetchJsonChecked("./data/cpa_data.json"),
         fetchJsonChecked("./data/cpa_examples.json"),
+        fetchJsonChecked("./data/cpa_syllabus_tree.json").catch(() => null),
+        fetchJsonChecked("./data/cpa_exam_map.json").catch(() => null),
+        fetchJsonChecked("./data/cpa_notes_bundle.json").catch(() => null),
       ]);
       DATA.cpaTax = cpaTax;
       DATA.cpaData = cpaData;
       DATA.cpaExamples = cpaExamples;
+      DATA.cpaTree = cpaTree;
+      DATA.cpaExamMap = cpaExamMap;
+      DATA.cpaNotes = cpaNotes;
     }
     LOADED_SUBJECTS[subj] = true;
     if (lb) lb.hidden = true;
@@ -3350,7 +3485,276 @@
     }
   }
 
+  function syncUnifiedLocalData() {
+    try {
+      const payload = {
+        version: 2,
+        updated_at: new Date().toISOString(),
+        progress: {
+          gk: PROGRESS.gk,
+          cpa: PROGRESS.cpa,
+          cpa_ex: PROGRESS.cpaEx,
+        },
+        question_notes: USER_DATA.questionNotes,
+        cpa_kp_overrides: USER_DATA.cpaKpOverrides,
+        cpa_notes_custom: USER_DATA.cpaNotesCustom,
+      };
+      localStorage.setItem(STORAGE_KEYS.unified, JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  function buildCpaExamMapSectionHtml() {
+    const em = DATA.cpaExamMap;
+    if (!em || !Array.isArray(em.rows) || !em.rows.length) return "";
+    const years = ["2019", "2020", "2021", "2022", "2023"];
+    const kw = (STATE.cpa.examMapFilter || "").trim().toLowerCase();
+    const rows = kw
+      ? em.rows.filter(
+          (r) =>
+            (r.chapter_name || "").toLowerCase().includes(kw) ||
+            (r.topic || "").toLowerCase().includes(kw) ||
+            (r.chapter_id || "").toLowerCase().includes(kw)
+        )
+      : em.rows;
+
+    return `
+      <details class="inner-fold" style="margin-bottom:14px;" open>
+        <summary>🗺️ 官方《五年真题详解》考点地图（共 ${em.rows.length} 条 · 点击任意年份题号直接弹窗看题）</summary>
+        <div class="inner-fold-body">
+          <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
+            <input type="text" id="cpa-map-filter" class="gb-input" style="max-width:320px;" value="${esc(STATE.cpa.examMapFilter || "")}" placeholder="按章节或知识点关键词筛选考点地图..." />
+            <span class="muted">当前显示 ${rows.length} / ${em.rows.length} 行</span>
+          </div>
+          <div class="cpa-exam-map-wrap" style="max-height:360px;overflow-y:auto;">
+            <table class="cpa-exam-map-table">
+              <thead>
+                <tr>
+                  <th style="min-width:130px;">章节</th>
+                  <th style="min-width:160px;">考点主题</th>
+                  <th>5年频次</th>
+                  ${years.map((y) => `<th style="min-width:120px;">${y}</th>`).join("")}
+                </tr>
+              </thead>
+              <tbody>
+                ${rows
+                  .map(
+                    (r) => `
+                  <tr>
+                    <td><code>${esc(r.chapter_id)}</code> ${esc(r.chapter_name || "")}</td>
+                    <td>${esc(r.topic || "")}</td>
+                    <td><strong>${r.freq_5y || 0}</strong></td>
+                    ${years
+                      .map((y) => {
+                        const items = (r.years && r.years[y]) || [];
+                        if (!items.length) return `<td class="muted">—</td>`;
+                        return `<td>${items
+                          .map(
+                            (it) =>
+                              `<button type="button" class="map-cell-btn" data-jump-qids="${esc(it.qid)}" data-jump-title="${esc(it.note || it.label)}" title="${esc(it.note || "")}">${esc(it.label)}</button>`
+                          )
+                          .join("")}</td>`;
+                      })
+                      .join("")}
+                  </tr>`
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+    `;
+  }
+
+  function renderCpaNotes() {
+    const body = document.getElementById("cpa-tab-body");
+    if (!body) return;
+    const bundle = DATA.cpaNotes || { chapters: {} };
+    const st = STATE.cpa;
+    if (!st.noteScope) st.noteScope = "fullbook";
+    if (!st.noteEdition) st.noteEdition = "coach";
+
+    const chOpts = (DATA.cpaTax && DATA.cpaTax.l2_units ? DATA.cpaTax.l2_units : []).map((u) => ({
+      id: u.id,
+      label: `${u.id} ${u.name}`,
+    }));
+
+    const noteKey = `${st.noteScope}_${st.noteEdition}`;
+    let baseEntry = null;
+    if (st.noteScope === "fullbook") {
+      baseEntry = bundle[st.noteEdition === "coach" ? "fullbook_coach" : "fullbook_student"];
+    } else if (st.noteScope === "benchmark") {
+      baseEntry = bundle[st.noteEdition === "coach" ? "benchmark_coach" : "benchmark_student"];
+    } else {
+      const chObj = (bundle.chapters || {})[st.noteScope] || {};
+      baseEntry = chObj[st.noteEdition];
+    }
+    const defaultMd = (baseEntry && baseEntry.content) || "# 暂无该章节笔记\n\n可在下方直接编辑并保存到本地浏览器。";
+    const filename = (baseEntry && baseEntry.filename) || `CPA_${noteKey}.md`;
+    const activeMd = Object.prototype.hasOwnProperty.call(USER_DATA.cpaNotesCustom, noteKey)
+      ? USER_DATA.cpaNotesCustom[noteKey]
+      : defaultMd;
+
+    body.innerHTML = `
+      <div class="card">
+        <div class="filter-grid" style="margin-bottom:12px;">
+          <div class="field-group">
+            <span class="field-label">选择笔记范围（全30章 ＋ 总纲 ＋ 标杆专题）</span>
+            <select id="cpa-note-scope">
+              <option value="fullbook" ${st.noteScope === "fullbook" ? "selected" : ""}>📘 CPA会计全书30章结构化总纲</option>
+              <option value="benchmark" ${st.noteScope === "benchmark" ? "selected" : ""}>⭐ 标杆专题：金融资产后续计量与所得税联动</option>
+              ${chOpts.map((c) => `<option value="${esc(c.id)}" ${st.noteScope === c.id ? "selected" : ""}>${esc(c.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field-group">
+            <span class="field-label">笔记视图版本</span>
+            <div class="chip-group">
+              <button type="button" class="chip ${st.noteEdition === "coach" ? "active" : ""}" data-note-ed="coach">🧑‍🏫 完整版（思维导图 ＋ Markdown）</button>
+              <button type="button" class="chip ${st.noteEdition === "student" ? "active" : ""}" data-note-ed="student">🧑‍🎓 挖空自测版（合书主动回忆）</button>
+            </div>
+          </div>
+        </div>
+
+        ${
+          st.noteEdition === "coach"
+            ? `<div class="markmap-box"><svg id="cpa-markmap-svg"></svg></div>`
+            : `<div class="socratic-hint" style="margin-bottom:10px;">🧠 <strong>主动回忆提示</strong>：先合书口述或默写 <code>[___]</code> 挖空处，再切换「完整版」对照思维导图复盘。</div>`
+        }
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <strong>📝 Markdown 编辑区（<code>${esc(filename)}</code>）</strong>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-primary" id="cpa-note-save">💾 保存到本地浏览器</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="cpa-note-download">⬇️ 下载当前 .md</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="cpa-note-reset">↩️ 恢复基准版本</button>
+          </div>
+        </div>
+        <textarea id="cpa-note-textarea" class="note-editor-area">${esc(activeMd)}</textarea>
+        <p class="muted" style="margin-top:8px;font-size:12px;">💡 目前看板更新较频，请及时下载保存好自己的数据。</p>
+      </div>
+    `;
+
+    if (st.noteEdition === "coach") {
+      renderMarkmapIntoSvg("cpa-markmap-svg", activeMd);
+    }
+
+    document.getElementById("cpa-note-scope")?.addEventListener("change", (e) => {
+      st.noteScope = e.target.value;
+      renderCpaNotes();
+    });
+    document.querySelectorAll("[data-note-ed]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        st.noteEdition = btn.getAttribute("data-note-ed");
+        renderCpaNotes();
+      });
+    });
+    document.getElementById("cpa-note-save")?.addEventListener("click", () => {
+      const val = document.getElementById("cpa-note-textarea")?.value ?? "";
+      USER_DATA.cpaNotesCustom[noteKey] = val;
+      saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
+      syncUnifiedLocalData();
+      if (st.noteEdition === "coach") renderMarkmapIntoSvg("cpa-markmap-svg", val);
+      showToast("💾 结构化笔记已保存到本地浏览器（可在右上角「个人数据」统一导出）");
+    });
+    document.getElementById("cpa-note-download")?.addEventListener("click", () => {
+      const val = document.getElementById("cpa-note-textarea")?.value ?? "";
+      const blob = new Blob([val], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+    document.getElementById("cpa-note-reset")?.addEventListener("click", () => {
+      delete USER_DATA.cpaNotesCustom[noteKey];
+      saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
+      syncUnifiedLocalData();
+      renderCpaNotes();
+      showToast("↩️ 已恢复为官方基准版本");
+    });
+  }
+
+  function renderMarkmapIntoSvg(svgId, mdText) {
+    const svgEl = document.getElementById(svgId);
+    if (!svgEl) return;
+    try {
+      if (window.markmap && window.markmap.Transformer && window.markmap.Markmap) {
+        const transformer = new window.markmap.Transformer();
+        const { root } = transformer.transform(mdText || "");
+        svgEl.innerHTML = "";
+        window.markmap.Markmap.create(svgEl, { initialExpandLevel: 2, autoFit: true }, root);
+        return;
+      }
+    } catch (_) {}
+    svgEl.outerHTML = `<div class="muted" style="padding:16px;">思维导图引擎加载中或离线不可用，请直接在下方 Markdown 编辑区查看与编辑结构化笔记。</div>`;
+  }
+
+  function openQuestionModal(qids, title) {
+    const modal = document.getElementById("question-modal");
+    const ttlEl = document.getElementById("qmodal-title");
+    const subEl = document.getElementById("qmodal-sub");
+    const bodyEl = document.getElementById("qmodal-body");
+    if (!modal || !bodyEl || !DATA.cpaData) return;
+
+    const idList = String(qids || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const tmaps = buildCpaMaps();
+    const parentMap = {};
+    for (const pq of DATA.cpaData.parent_subjective_questions || []) parentMap[pq.question_id] = pq;
+    const qLookup = {};
+    for (const q of enrichCpaList(DATA.cpaData.questions || [], tmaps)) qLookup[q.question_id] = q;
+
+    if (ttlEl) ttlEl.textContent = title || "真题精准直达";
+    if (subEl) subEl.textContent = `共命中 ${idList.length} 道关联真题（原位弹窗查看，不丢失当前阅读位置）`;
+
+    const matched = idList.map((id) => qLookup[id]).filter(Boolean);
+    if (!matched.length) {
+      bodyEl.innerHTML = `<p class="muted">未找到对应的真题记录（${esc(idList.join(", "))}）。</p>`;
+    } else {
+      bodyEl.innerHTML = matched
+        .map((q) => {
+          const curSt = PROGRESS.cpa[q.question_id] || "未练习";
+          return `
+            <div class="q-card" style="margin-bottom:14px;">
+              <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span></div>
+              <div class="readable-text">${esc(q.stem)}</div>
+              ${cpaCardExtrasHtml(q, tmaps, parentMap, "stu")}
+              ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
+            </div>`;
+        })
+        .join("");
+    }
+    modal.classList.remove("hidden");
+  }
+
+  function openPersonalDataModal() {
+    const modal = document.getElementById("personal-data-modal");
+    const statsEl = document.getElementById("personal-data-stats");
+    if (!modal || !statsEl) return;
+
+    const doneCount =
+      Object.keys(PROGRESS.gk || {}).length +
+      Object.keys(PROGRESS.cpa || {}).length +
+      Object.keys(PROGRESS.cpaEx || {}).length;
+    const noteCount = Object.values(USER_DATA.questionNotes || {}).filter((v) => String(v).trim()).length;
+    const ovCount = Object.keys(USER_DATA.cpaKpOverrides || {}).length;
+    const customNoteCount = Object.keys(USER_DATA.cpaNotesCustom || {}).length;
+
+    statsEl.innerHTML = `
+      <div class="data-stat-box"><div class="data-stat-num">${doneCount}</div><div class="data-stat-label">已标记题目/例题</div></div>
+      <div class="data-stat-box"><div class="data-stat-num">${noteCount}</div><div class="data-stat-label">题目感悟笔记</div></div>
+      <div class="data-stat-box"><div class="data-stat-num">${ovCount}</div><div class="data-stat-label">微调归属知识点</div></div>
+      <div class="data-stat-box"><div class="data-stat-num">${customNoteCount}</div><div class="data-stat-label">已编辑结构化笔记</div></div>
+    `;
+    modal.classList.remove("hidden");
+  }
+
   function bindGlobalEvents() {
+    window.__gteduToast = showToast;
+
     document.querySelectorAll(".seg-btn").forEach((b) => {
       b.addEventListener("click", () => switchSubject(b.getAttribute("data-subject")));
     });
@@ -3359,6 +3763,98 @@
       const img = e.target.closest("img.q-img");
       if (img && img.getAttribute("src")) {
         openLightbox(img.src, img.getAttribute("data-zoom-title") || "原题高清大图");
+        return;
+      }
+      const jumpBtn = e.target.closest("[data-jump-qids]");
+      if (jumpBtn) {
+        openQuestionModal(jumpBtn.getAttribute("data-jump-qids"), jumpBtn.getAttribute("data-jump-title"));
+        return;
+      }
+      const saveNoteBtn = e.target.closest("[data-save-qnote]");
+      if (saveNoteBtn) {
+        const qid = saveNoteBtn.getAttribute("data-save-qnote");
+        const ta = document.querySelector(`[data-qnote-input="${CSS.escape(qid)}"]`);
+        if (ta) {
+          USER_DATA.questionNotes[qid] = ta.value;
+          saveStorageMap(STORAGE_KEYS.notes, USER_DATA.questionNotes);
+          syncUnifiedLocalData();
+          showToast("💾 题目笔记已保存");
+        }
+        return;
+      }
+      const saveOvBtn = e.target.closest("[data-save-kp-ov]");
+      if (saveOvBtn) {
+        const qid = saveOvBtn.getAttribute("data-save-kp-ov");
+        const mainSel = document.querySelector(`[data-ov-main="${CSS.escape(qid)}"]`);
+        const secInp = document.querySelector(`[data-ov-sec="${CSS.escape(qid)}"]`);
+        const mainId = mainSel ? mainSel.value : "";
+        const secIds = secInp
+          ? secInp.value
+              .split(",")
+              .map((s) => s.trim())
+              .filter((s) => s && s !== mainId)
+          : [];
+        if (mainId) {
+          USER_DATA.cpaKpOverrides[qid] = { kp_ids: [mainId, ...secIds] };
+          saveStorageMap(STORAGE_KEYS.kpOverrides, USER_DATA.cpaKpOverrides);
+          syncUnifiedLocalData();
+          if (STATE.subject === "cpa") renderCpa();
+          showToast("✅ 本地归属知识点已微调保存");
+        }
+        return;
+      }
+      const closeBtn = e.target.closest("[data-close-modal]");
+      if (closeBtn) {
+        document.getElementById(closeBtn.getAttribute("data-close-modal"))?.classList.add("hidden");
+        return;
+      }
+      if (e.target.classList && e.target.classList.contains("modal-backdrop")) {
+        e.target.classList.add("hidden");
+      }
+    });
+
+    document.addEventListener("change", (e) => {
+      const kpSel = e.target.closest("[data-kp-select]");
+      if (kpSel && DATA.cpaData) {
+        const qid = kpSel.getAttribute("data-kp-select");
+        const idx = Number(kpSel.value) || 0;
+        const q = (DATA.cpaData.questions || []).find((x) => x.question_id === qid);
+        if (!q) return;
+        const kps = getEffectiveCpaKps(q);
+        const kp = kps[idx] || kps[0];
+        if (!kp) return;
+        const pages = kp.textbook_exact_pages && kp.textbook_exact_pages.length ? kp.textbook_exact_pages : q.textbook_exact_pages || [];
+        const sumEl = document.querySelector(`[data-kp-tb-summary="${CSS.escape(qid)}"]`);
+        if (sumEl) {
+          sumEl.textContent = pages.length ? `📕 查看 2026 教材（p.${pages.join(", p.")}）` : "📕 查看 2026 教材对应章节";
+        }
+        const exEl = document.querySelector(`[data-kp-excerpts="${CSS.escape(qid)}"]`);
+        if (exEl) {
+          const exs = (kp.textbook_excerpts || []).slice(0, 3);
+          exEl.innerHTML = exs.length
+            ? exs.map((ex) => `<blockquote style="margin:4px 0;padding:6px 10px;background:#f8fafc;border-left:3px solid #3b82f6;font-size:12.5px;">${esc(ex)}</blockquote>`).join("")
+            : `<div class="q-meta">可翻看下方 2026 官方教材原页：</div>`;
+        }
+        const simBtn = document.querySelector(`[data-kp-sim-btn="${CSS.escape(qid)}"]`);
+        if (simBtn) {
+          const sims = (kp.similar_questions && kp.similar_questions.length ? kp.similar_questions : q.similar_questions || [])
+            .map((s) => s.qid)
+            .filter(Boolean);
+          simBtn.setAttribute("data-jump-qids", sims.join(","));
+          simBtn.disabled = sims.length === 0;
+        }
+      }
+    });
+
+    document.addEventListener("input", (e) => {
+      if (e.target && e.target.id === "cpa-map-filter") {
+        STATE.cpa.examMapFilter = e.target.value;
+        renderCpaDash();
+        const inp = document.getElementById("cpa-map-filter");
+        if (inp) {
+          inp.focus();
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
       }
     });
 
@@ -3367,31 +3863,38 @@
     if (lbClose) lbClose.addEventListener("click", closeLightbox);
     if (lbBack) lbBack.addEventListener("click", closeLightbox);
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") closeLightbox();
+      if (e.key === "Escape") {
+        closeLightbox();
+        document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
+      }
     });
 
-    const expBtn = document.getElementById("btn-export-progress");
-    if (expBtn) {
-      expBtn.addEventListener("click", () => {
-        const payload = {
-          version: 1,
-          exported_at: new Date().toISOString(),
+    document.getElementById("btn-personal-data")?.addEventListener("click", openPersonalDataModal);
+
+    document.getElementById("btn-export-unified")?.addEventListener("click", () => {
+      const payload = {
+        version: 2,
+        exported_at: new Date().toISOString(),
+        progress: {
           gk: PROGRESS.gk,
           cpa: PROGRESS.cpa,
           cpa_ex: PROGRESS.cpaEx,
-        };
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `gtedu_progress_${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-        showToast("💾 已导出本地学习进度备份 JSON");
-      });
-    }
+        },
+        question_notes: USER_DATA.questionNotes,
+        cpa_kp_overrides: USER_DATA.cpaKpOverrides,
+        cpa_notes_custom: USER_DATA.cpaNotesCustom,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `gtedu_user_data_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("💾 已导出统一个人数据备份 JSON");
+    });
 
-    const impInput = document.getElementById("input-import-progress");
+    const impInput = document.getElementById("input-import-unified");
     if (impInput) {
       impInput.addEventListener("change", () => {
         const file = impInput.files && impInput.files[0];
@@ -3400,22 +3903,37 @@
         reader.onload = () => {
           try {
             const parsed = JSON.parse(String(reader.result || "{}"));
-            if (parsed.gk && typeof parsed.gk === "object") {
-              PROGRESS.gk = parsed.gk;
+            const prog = parsed.progress || parsed;
+            if (prog.gk && typeof prog.gk === "object") {
+              PROGRESS.gk = prog.gk;
               saveStorageMap(STORAGE_KEYS.gk, PROGRESS.gk);
             }
-            if (parsed.cpa && typeof parsed.cpa === "object") {
-              PROGRESS.cpa = parsed.cpa;
+            if (prog.cpa && typeof prog.cpa === "object") {
+              PROGRESS.cpa = prog.cpa;
               saveStorageMap(STORAGE_KEYS.cpa, PROGRESS.cpa);
             }
-            if (parsed.cpa_ex && typeof parsed.cpa_ex === "object") {
-              PROGRESS.cpaEx = parsed.cpa_ex;
+            if (prog.cpa_ex && typeof prog.cpa_ex === "object") {
+              PROGRESS.cpaEx = prog.cpa_ex;
               saveStorageMap(STORAGE_KEYS.cpaEx, PROGRESS.cpaEx);
             }
+            if (parsed.question_notes && typeof parsed.question_notes === "object") {
+              USER_DATA.questionNotes = parsed.question_notes;
+              saveStorageMap(STORAGE_KEYS.notes, USER_DATA.questionNotes);
+            }
+            if (parsed.cpa_kp_overrides && typeof parsed.cpa_kp_overrides === "object") {
+              USER_DATA.cpaKpOverrides = parsed.cpa_kp_overrides;
+              saveStorageMap(STORAGE_KEYS.kpOverrides, USER_DATA.cpaKpOverrides);
+            }
+            if (parsed.cpa_notes_custom && typeof parsed.cpa_notes_custom === "object") {
+              USER_DATA.cpaNotesCustom = parsed.cpa_notes_custom;
+              saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
+            }
+            syncUnifiedLocalData();
+            openPersonalDataModal();
             switchSubject(STATE.subject);
-            showToast("✅ 学习进度已成功恢复");
+            showToast("✅ 个人数据已成功恢复");
           } catch (_) {
-            showToast("❌ 导入失败：请确认选择的是有效的进度备份 JSON 文件");
+            showToast("❌ 导入失败：请确认选择的是有效的个人数据 JSON 文件");
           } finally {
             impInput.value = "";
           }
@@ -3423,6 +3941,26 @@
         reader.readAsText(file, "utf-8");
       });
     }
+
+    document.getElementById("btn-reset-unified")?.addEventListener("click", () => {
+      if (!window.confirm("确定要清空本地保存的做题进度、题目笔记和归属微调吗？建议先导出备份。")) return;
+      PROGRESS.gk = {};
+      PROGRESS.cpa = {};
+      PROGRESS.cpaEx = {};
+      USER_DATA.questionNotes = {};
+      USER_DATA.cpaKpOverrides = {};
+      USER_DATA.cpaNotesCustom = {};
+      saveStorageMap(STORAGE_KEYS.gk, {});
+      saveStorageMap(STORAGE_KEYS.cpa, {});
+      saveStorageMap(STORAGE_KEYS.cpaEx, {});
+      saveStorageMap(STORAGE_KEYS.notes, {});
+      saveStorageMap(STORAGE_KEYS.kpOverrides, {});
+      saveStorageMap(STORAGE_KEYS.cpaNotesCustom, {});
+      syncUnifiedLocalData();
+      openPersonalDataModal();
+      switchSubject(STATE.subject);
+      showToast("🗑️ 已清空本地个人数据");
+    });
   }
 
   function init() {
