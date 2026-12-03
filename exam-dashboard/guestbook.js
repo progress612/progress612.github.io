@@ -184,7 +184,7 @@
                 <span class="gb-cat ${catClass}">${escapeHtml(m.category)}</span>
               </div>
               <div class="gb-msg-right">
-                <span class="gb-time">${escapeHtml(String(m.created_at || "").slice(0, 16))}</span>
+                <span class="gb-time">${escapeHtml(String(m.created_at || "").slice(0, 19))}</span>
                 ${canDelete ? `<button type="button" class="gb-del-btn" data-del-msg="${m.id}" title="删除我的留言">删除</button>` : ""}
               </div>
             </div>
@@ -234,7 +234,7 @@
           category: "站长寄语",
           content: "酌贪泉而觉爽，处涸辙以犹欢。大家加油！",
           is_pinned: 1,
-          created_at: "2026-01-01 00:00",
+          created_at: "2026-12-03 08:40:50",
         },
       ];
       toast("留言板暂未能连接云端，当前显示本地缓存置顶寄语", "warn");
