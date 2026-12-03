@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const WORKERS_ORIGIN = "https://progress-website.progress612.workers.dev";
+  const WORKERS_ORIGIN = "https://gtedu.progress612.workers.dev";
   const TOKEN_KEY = "gtedu_gb_token_v1";
 
   function getApiBase() {
