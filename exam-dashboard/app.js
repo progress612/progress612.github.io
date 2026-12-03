@@ -2156,9 +2156,9 @@
           chapter_id: t.chapter_id || q.chapter_id,
           chapter_name: t.chapter_name || q.chapter_name,
           section_title: t.section_title || "",
-          kp_title: t.kp_title || id,
-          short_path: t.short_path || `${t.chapter_id || ""} ${t.kp_title || id}`,
-          textbook_exact_pages: t.textbook_pages || q.textbook_exact_pages || [],
+          kp_title: t.title || t.kp_title || id,
+          short_path: t.short_path || t.full_path || `${t.chapter_name || t.chapter_id || ""} ${t.title || t.kp_title || id}`,
+          textbook_exact_pages: t.textbook_pages || (t.start_page ? [t.start_page, t.end_page || t.start_page] : q.textbook_exact_pages || []),
           textbook_excerpts: [],
           similar_questions: q.similar_questions || [],
         };
@@ -2205,11 +2205,11 @@
   }
 
   function formatKpOptionLabel(k) {
-    const ch = k.chapter_id || "";
+    if (k.full_path) return k.full_path;
+    const ch = k.chapter_name || k.chapter_id || "";
     const sec = k.section_title || "";
-    const title = k.kp_title || k.kp_id || "";
-    const prefix = sec ? `${ch} ${sec}` : ch;
-    return `${prefix} › ${title}（${k.kp_id}）`;
+    const title = k.title || k.kp_title || k.kp_id || "";
+    return [ch, sec, title].filter(Boolean).join(" › ");
   }
 
   function buildKpSelectOptionsHtml(selectedId) {
