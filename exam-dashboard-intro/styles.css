@@ -1,3 +1,19 @@
+@font-face {
+  font-family: "GT Couplet";
+  src: url("./fonts/couplet-mashanzheng.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "GT Philosophy Serif";
+  src: url("./fonts/philosophy-notoserif-900.woff2") format("woff2");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --bg: #fbfbfd;
   --bg-alt: #f5f5f7;
@@ -127,17 +143,51 @@ body {
 }
 
 .hero-couplet {
-  margin: 18px auto 0;
-  display: inline-block;
-  padding: 6px 18px;
+  margin: 22px auto 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+
+.hero-couplet-text {
+  font-family: "GT Couplet", "STKaiti", "KaiTi", "Kaiti SC", "Songti SC", serif;
+  font-size: clamp(24px, 3.2vw, 38px);
+  font-weight: 400;
+  line-height: 1.4;
+  letter-spacing: 0.14em;
+  background: linear-gradient(120deg, #0f172a 0%, #1d4ed8 56%, #0071e3 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 6px 16px rgba(0, 113, 227, 0.14));
+}
+
+.hero-couplet::before,
+.hero-couplet::after {
+  content: "";
+  width: 38px;
+  height: 1.5px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.78);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(37, 99, 235, 0.16);
-  color: #1d4ed8;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+  flex-shrink: 0;
+  background: linear-gradient(90deg, transparent, rgba(0, 113, 227, 0.55));
+}
+
+.hero-couplet::after {
+  background: linear-gradient(90deg, rgba(0, 113, 227, 0.55), transparent);
+}
+
+@media (max-width: 600px) {
+  .hero-couplet {
+    gap: 0;
+  }
+  .hero-couplet-text {
+    letter-spacing: 0.08em;
+  }
+  .hero-couplet::before,
+  .hero-couplet::after {
+    display: none;
+  }
 }
 
 .hero-desc {
@@ -277,7 +327,7 @@ body {
 
 .philosophy-head {
   text-align: center;
-  max-width: 780px;
+  max-width: 880px;
   margin: 0 auto 48px;
 }
 
@@ -291,13 +341,49 @@ body {
 
 .philosophy-headline {
   margin: 0;
-  font-size: clamp(32px, 4.8vw, 52px);
-  line-height: 1.16;
-  letter-spacing: -0.025em;
-  background: linear-gradient(135deg, #0f172a 18%, #0071e3 100%);
+  font-family: "GT Philosophy Serif", "Noto Serif SC", "Songti SC", "STSong", serif;
+  font-size: clamp(38px, 6vw, 74px);
+  font-weight: 900;
+  line-height: 1.24;
+  letter-spacing: 0.02em;
+  color: #334155;
+}
+
+.philosophy-headline::after {
+  content: "";
+  display: block;
+  width: 56px;
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0071e3, #6366f1);
+  margin: 26px auto 0;
+  opacity: 0.7;
+}
+
+.ph-line {
+  display: block;
+}
+
+.ph-rest {
+  color: #475569;
+}
+
+.ph-key-std {
+  display: inline-block;
+  color: #0b1220;
+  padding: 0 6px 2px;
+  background-image: linear-gradient(transparent 66%, rgba(56, 189, 248, 0.30) 66%, rgba(56, 189, 248, 0.30) 92%, transparent 92%);
+  border-radius: 6px;
+}
+
+.ph-key-ind {
+  display: inline-block;
+  padding: 0 4px;
+  background: linear-gradient(125deg, #0066ff 0%, #2563eb 46%, #6366f1 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  filter: drop-shadow(0 8px 22px rgba(37, 99, 235, 0.22));
 }
 
 .philosophy-lead {
