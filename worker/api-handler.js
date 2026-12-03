@@ -256,8 +256,8 @@ export async function handleApiRequest(request, env) {
       }
 
       const res = await env.DB.prepare(
-        `INSERT INTO messages (user_id, author_name, category, content, is_pinned)
-         VALUES (?, ?, ?, ?, 0)`
+        `INSERT INTO messages (user_id, author_name, category, content, is_pinned, created_at)
+         VALUES (?, ?, ?, ?, 0, datetime('now', '+8 hours'))`
       )
         .bind(user.id, user.username, category, content)
         .run();

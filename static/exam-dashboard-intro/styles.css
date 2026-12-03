@@ -249,21 +249,23 @@ body {
   height: auto;
 }
 
-/* Dark Philosophy Stage */
+/* Light Frosted-Glass Philosophy Stage */
 .philosophy-stage {
   position: relative;
   overflow: hidden;
-  background: var(--dark);
-  color: #f5f5f7;
+  background: linear-gradient(180deg, #f3f7ff 0%, #ebf3ff 52%, #f8fafc 100%);
+  color: var(--text);
   padding: 96px 24px;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
 }
 
 .philosophy-glow {
   position: absolute;
   inset: 0;
   background:
-    radial-gradient(circle at 20% 20%, rgba(37, 99, 235, 0.22), transparent 45%),
-    radial-gradient(circle at 80% 75%, rgba(14, 165, 233, 0.16), transparent 45%);
+    radial-gradient(circle at 20% 20%, rgba(0, 113, 227, 0.11), transparent 46%),
+    radial-gradient(circle at 80% 75%, rgba(99, 102, 241, 0.08), transparent 46%);
   pointer-events: none;
 }
 
@@ -284,7 +286,7 @@ body {
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 0.16em;
-  color: #60a5fa;
+  color: var(--accent);
 }
 
 .philosophy-headline {
@@ -292,7 +294,7 @@ body {
   font-size: clamp(32px, 4.8vw, 52px);
   line-height: 1.16;
   letter-spacing: -0.025em;
-  background: linear-gradient(135deg, #ffffff 20%, #93c5fd 100%);
+  background: linear-gradient(135deg, #0f172a 18%, #0071e3 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -302,11 +304,11 @@ body {
   margin: 22px auto 0;
   font-size: 17.5px;
   line-height: 1.75;
-  color: #a1a1aa;
+  color: #475569;
 }
 
 .philosophy-lead strong {
-  color: #f4f4f5;
+  color: #0f172a;
 }
 
 .pillars-row {
@@ -323,10 +325,11 @@ body {
 }
 
 .glass-pillar {
-  background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.76);
+  backdrop-filter: saturate(160%) blur(20px);
+  -webkit-backdrop-filter: saturate(160%) blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
   border-radius: 20px;
   padding: 24px;
 }
@@ -335,21 +338,21 @@ body {
   display: inline-block;
   font-size: 12px;
   font-weight: 700;
-  color: #60a5fa;
+  color: var(--accent);
   margin-bottom: 8px;
 }
 
 .glass-pillar h3 {
   margin: 0 0 8px;
   font-size: 19px;
-  color: #ffffff;
+  color: #0f172a;
 }
 
 .glass-pillar p {
   margin: 0;
   font-size: 14px;
   line-height: 1.7;
-  color: #a1a1aa;
+  color: #475569;
 }
 
 .covers-showcase {
@@ -366,18 +369,20 @@ body {
 
 .cover-card {
   margin: 0;
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.06);
   border-radius: 16px;
   padding: 12px;
   text-align: center;
-  transition: transform 0.2s ease, border-color 0.2s ease;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 .cover-card:hover {
   transform: translateY(-4px);
-  border-color: rgba(96, 165, 250, 0.5);
+  border-color: rgba(0, 113, 227, 0.35);
+  box-shadow: 0 18px 38px rgba(0, 113, 227, 0.12);
 }
 
 .cover-card img {
@@ -386,14 +391,14 @@ body {
   object-fit: cover;
   border-radius: 10px;
   display: block;
-  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.14);
 }
 
 .cover-card figcaption {
   margin-top: 10px;
   font-size: 12.5px;
-  color: #d4d4d8;
-  font-weight: 500;
+  color: #334155;
+  font-weight: 600;
 }
 
 /* Detail Feature Rows */
