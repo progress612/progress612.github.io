@@ -1,15 +1,20 @@
 (function () {
   "use strict";
 
-  const WORKERS_ORIGIN = "https://gtedu.progress612.workers.dev";
+  const FALLBACK_API_ORIGIN = "https://progress-website.pages.dev";
   const TOKEN_KEY = "gtedu_gb_token_v1";
 
   function getApiBase() {
     const host = window.location.hostname;
-    if (host.endsWith(".workers.dev") || host === "localhost" || host === "127.0.0.1") {
+    if (
+      host.endsWith(".pages.dev") ||
+      host.endsWith(".workers.dev") ||
+      host === "localhost" ||
+      host === "127.0.0.1"
+    ) {
       return "";
     }
-    return WORKERS_ORIGIN;
+    return FALLBACK_API_ORIGIN;
   }
 
   function escapeHtml(s) {
@@ -152,7 +157,7 @@
     const list = document.getElementById("gb-messages-list");
     if (!list) return;
     if (gbState.loading) {
-      list.innerHTML = `<p class="muted">正在同步 Cloudflare D1 留言...</p>`;
+      list.innerHTML = `<p class="muted">正在加载留言...</p>`;
       return;
     }
     if (!gbState.messages.length) {
