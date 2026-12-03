@@ -443,11 +443,60 @@
       .join("")}</div>`;
   }
 
-  function hydrateTextbookBrowser(detailsEl) {
+  function hydratePageBrowser(detailsEl) {
     if (detailsEl.dataset.loaded === "1") return;
     detailsEl.dataset.loaded = "1";
     const slot = detailsEl.querySelector(".tb-browser-slot");
     if (!slot) return;
+
+    const isDiscrete = detailsEl.hasAttribute("data-page-browser");
+    if (isDiscrete) {
+      let pages = [];
+      try {
+        pages = JSON.parse(detailsEl.getAttribute("data-pages") || "[]");
+      } catch (_) {}
+      if (!pages.length) {
+        slot.innerHTML = `<div class="q-meta">暂无可翻阅的原书页面。</div>`;
+        return;
+      }
+      let curIdx = 0;
+      slot.innerHTML = `
+        <div class="tb-pager">
+          <button type="button" class="btn btn-sm" data-tb-act="prev">‹ 上一页</button>
+          <span>页码：</span>
+          <input type="number" min="1" max="${pages.length}" value="1" data-tb-input />
+          <span data-tb-total>/ ${pages.length} 页</span>
+          <button type="button" class="btn btn-sm" data-tb-act="next">下一页 ›</button>
+        </div>
+        <div class="scan-figure">
+          <div class="scan-caption" data-tb-cap></div>
+          <img class="q-img" loading="lazy" data-tb-img alt="原书扫描页" />
+        </div>
+      `;
+      const inputEl = slot.querySelector("[data-tb-input]");
+      const prevBtn = slot.querySelector("[data-tb-act='prev']");
+      const nextBtn = slot.querySelector("[data-tb-act='next']");
+      const capEl = slot.querySelector("[data-tb-cap]");
+      const imgEl = slot.querySelector("[data-tb-img]");
+      const totEl = slot.querySelector("[data-tb-total]");
+
+      const updateIdx = (idxVal) => {
+        curIdx = Math.max(0, Math.min(pages.length - 1, (Number(idxVal) || 1) - 1));
+        const item = pages[curIdx];
+        inputEl.value = curIdx + 1;
+        prevBtn.disabled = curIdx <= 0;
+        nextBtn.disabled = curIdx >= pages.length - 1;
+        totEl.textContent = `/ ${pages.length} 页（p.${item.page || curIdx + 1}）`;
+        capEl.textContent = item.caption || `第 ${item.page || curIdx + 1} 页`;
+        imgEl.src = assetUrl(item.img);
+        imgEl.setAttribute("data-zoom-title", capEl.textContent);
+      };
+      prevBtn.addEventListener("click", () => updateIdx(curIdx));
+      nextBtn.addEventListener("click", () => updateIdx(curIdx + 2));
+      inputEl.addEventListener("change", () => updateIdx(inputEl.value));
+      updateIdx(1);
+      return;
+    }
 
     const startP = Number(detailsEl.getAttribute("data-tb-start") || 1);
     const endP = Number(detailsEl.getAttribute("data-tb-end") || startP);
@@ -499,8 +548,8 @@
       if (target.hasAttribute("data-lazy-gallery")) {
         hydrateScanGallery(target);
       }
-      if (target.hasAttribute("data-tb-browser")) {
-        hydrateTextbookBrowser(target);
+      if (target.hasAttribute("data-tb-browser") || target.hasAttribute("data-page-browser")) {
+        hydratePageBrowser(target);
       }
     },
     true
@@ -902,14 +951,15 @@
         anPages.length > 1 ? `p.${anPages[0]}–${anPages[anPages.length - 1]}` : `p.${anPages[0] || ""}`;
       const lazyItems = anImgs.map((img, i) => ({
         img,
+        page: anPages[i] || i + 1,
         caption: `${btitle} · 第 ${anPages[i] || i + 1} 页`,
       }));
       actionsHtml += `
-        <details class="inner-fold" data-lazy-gallery data-lazy-items="${esc(JSON.stringify(lazyItems))}">
+        <details class="inner-fold" data-page-browser data-pages="${esc(JSON.stringify(lazyItems))}">
           <summary>📖 查看${esc(akind)}原页（${esc(btitle)} · ${esc(pLbl)}）</summary>
           <div class="inner-fold-body">
             <div class="q-meta">高清官方原书扫描页（查看命题人考查目标、解题思路与试题评价，免OCR错字）：</div>
-            <div class="lazy-slot"><div class="q-meta">正在加载扫描原页...</div></div>
+            <div class="tb-browser-slot"><div class="q-meta">展开后可翻看官方分析原页...</div></div>
           </div>
         </details>
       `;
@@ -920,13 +970,14 @@
         ovPages.length > 1 ? `p.${ovPages[0]}–${ovPages[ovPages.length - 1]}` : `p.${ovPages[0] || ""}`;
       const lazyOv = ovImgs.map((img, i) => ({
         img,
+        page: ovPages[i] || i + 1,
         caption: `${btitle} · 总体评价第 ${ovPages[i] || i + 1} 页`,
       }));
       actionsHtml += `
-        <details class="inner-fold" data-lazy-gallery data-lazy-items="${esc(JSON.stringify(lazyOv))}">
+        <details class="inner-fold" data-page-browser data-pages="${esc(JSON.stringify(lazyOv))}">
           <summary>📋 查看 ${q.year} 全国卷总体评价（${esc(ovLbl)}）</summary>
           <div class="inner-fold-body">
-            <div class="lazy-slot"><div class="q-meta">正在加载总体评价页...</div></div>
+            <div class="tb-browser-slot"><div class="q-meta">展开后可翻看总体评价页...</div></div>
           </div>
         </details>
       `;
@@ -2047,15 +2098,31 @@
   }
 
   function enrichCpaList(rawList, tmaps) {
+    const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
     return rawList.map((q) => {
-      const l2Info = tmaps.l2[q.l2_id] || { name: q.l2_id, l1_id: q.l1_id };
+      const ov = USER_DATA.cpaKpOverrides[q.question_id];
+      let l2Id = q.l2_id;
+      let l3Id = q.l3_id;
+      let kpIds = q.kp_ids;
+      let primaryKpId = q.primary_kp_id;
+      if (ov && Array.isArray(ov.kp_ids) && ov.kp_ids.length) {
+        kpIds = ov.kp_ids;
+        primaryKpId = ov.kp_ids[0];
+        const t = treeKps[primaryKpId];
+        if (t && t.chapter_id) l2Id = t.chapter_id;
+      }
+      const l2Info = tmaps.l2[l2Id] || { name: l2Id, l1_id: q.l1_id };
       const l1Id = l2Info.l1_id || q.l1_id;
       const l1Info = tmaps.l1[l1Id] || { name: l1Id };
-      const l3Info = tmaps.l3[q.l3_id] || { name: q.l3_id, ability_level: q.ability_level || "3级-综合实务" };
+      const l3Info = tmaps.l3[l3Id] || { name: l3Id, ability_level: q.ability_level || "3级-综合实务" };
       return Object.assign({}, q, {
         l1_id: l1Id,
+        l2_id: l2Id,
+        l3_id: l3Id,
+        kp_ids: kpIds,
+        primary_kp_id: primaryKpId,
         l1_name: l1Info.name,
-        l2_name: `${q.l2_id} ${l2Info.name}`,
+        l2_name: `${l2Id} ${l2Info.name}`,
         l2_short: l2Info.name,
         l3_name: l3Info.name,
         ability_level: l3Info.ability_level || q.ability_level || "3级-综合实务",
@@ -2112,6 +2179,61 @@
     ];
   }
 
+  function buildSimilarListHtml(simList) {
+    if (!simList || !simList.length) {
+      return `<div class="q-meta">当前知识点暂无关联的相似真题。</div>`;
+    }
+    return simList
+      .map((s) => {
+        const isExplicit = s.source === "真题详解提及";
+        const badgeCls = isExplicit ? "sim-badge sim-badge-explicit" : "sim-badge sim-badge-freq";
+        const lbl = s.label || s.qid;
+        return `
+          <div class="sim-list-row">
+            <div class="sim-list-info">
+              <div class="sim-list-top">
+                <strong>${esc(lbl)}</strong>
+                ${s.source ? `<span class="${badgeCls}">${esc(s.source)}</span>` : ""}
+              </div>
+              ${s.reason ? `<span class="sim-reason">${esc(s.reason)}</span>` : ""}
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(s.qid)}" data-jump-title="${esc(lbl)}">直达此题 →</button>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function formatKpOptionLabel(k) {
+    const ch = k.chapter_id || "";
+    const sec = k.section_title || "";
+    const title = k.kp_title || k.kp_id || "";
+    const prefix = sec ? `${ch} ${sec}` : ch;
+    return `${prefix} › ${title}（${k.kp_id}）`;
+  }
+
+  function buildKpSelectOptionsHtml(selectedId) {
+    const allKps = Object.values((DATA.cpaTree && DATA.cpaTree.kps_by_id) || {});
+    return allKps
+      .map((k) => `<option value="${esc(k.kp_id)}" ${k.kp_id === selectedId ? "selected" : ""}>${esc(formatKpOptionLabel(k))}</option>`)
+      .join("");
+  }
+
+  function buildSecondaryKpRowHtml(qid, idx, kpId) {
+    return `
+      <div class="kp-ov-row" data-ov-sec-row="${idx}">
+        <span class="kp-ov-badge kp-ov-badge-sec">综合 ${idx + 1}</span>
+        <div class="kp-ov-select-wrap">
+          <select class="cpa-kp-select" data-ov-sec-item="${esc(qid)}" style="width:100%;">
+            ${buildKpSelectOptionsHtml(kpId)}
+          </select>
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" data-ov-promote="${esc(qid)}" title="与主考点互换">↑ 设为主考点</button>
+        <button type="button" class="btn btn-sm btn-danger-ghost" data-ov-remove="${esc(qid)}" title="移除此综合考点">✕</button>
+      </div>
+    `;
+  }
+
   function cpaCardExtrasHtml(q, tmaps, parentMap, viewMode = "stu") {
     const u = tmaps.l2[q.l2_id] || {};
     const anPages = q.analysis_pages || [];
@@ -2145,7 +2267,6 @@
     const tbEndUse = kpExactPages.length ? kpExactPages[kpExactPages.length - 1] : endP;
     const excerpts = (activeKp.textbook_excerpts && activeKp.textbook_excerpts.length ? activeKp.textbook_excerpts : q.textbook_excerpts || []).slice(0, 3);
     const simList = activeKp.similar_questions && activeKp.similar_questions.length ? activeKp.similar_questions : q.similar_questions || [];
-    const simQids = simList.map((s) => s.qid).filter(Boolean);
 
     let kpSelectorHtml = `
       <div class="cpa-kp-bar">
@@ -2161,20 +2282,24 @@
       </div>
     `;
 
+    const anPageItems = anImgs.map((img, i) => ({
+      img,
+      page: anPages[i] || i + 1,
+      caption: `《2024会计五年真题详解》第 ${anPages[i] || i + 1} 页`,
+    }));
+
     const anFoldHtml = anImgs.length
       ? `
-        <details class="inner-fold" data-lazy-gallery data-lazy-items="${esc(
-          JSON.stringify(anImgs.map((img, i) => ({ img, caption: `《2024会计五年真题详解》第 ${anPages[i] || i + 1} 页` })))
-        )}">
+        <details class="inner-fold" data-page-browser data-pages="${esc(JSON.stringify(anPageItems))}">
           <summary>📖 查看《真题详解》原页（${esc(anRange)}）</summary>
           <div class="inner-fold-body">
-            <div class="lazy-slot"><div class="q-meta">正在加载官方详解原页...</div></div>
+            <div class="tb-browser-slot"><div class="q-meta">展开后可按页码翻看《真题详解》原页...</div></div>
           </div>
         </details>`
       : `<div class="inner-fold"><summary>📖 暂无《真题详解》页码</summary></div>`;
 
     const tbFoldHtml = `
-      <details class="inner-fold" data-tb-browser data-tb-start="${tbStartUse}" data-tb-end="${tbEndUse}" data-tb-name="${esc(u.name || "")}">
+      <details class="inner-fold" data-tb-browser data-kp-tb-details="${esc(q.question_id)}" data-tb-start="${tbStartUse}" data-tb-end="${tbEndUse}" data-tb-name="${esc(u.name || "")}">
         <summary data-kp-tb-summary="${esc(q.question_id)}">📕 查看 2026 教材（${esc(tbRangeTxt)}）</summary>
         <div class="inner-fold-body">
           <div data-kp-excerpts="${esc(q.question_id)}" style="margin-bottom:8px;">
@@ -2189,12 +2314,14 @@
       </details>
     `;
 
-    const simBtnHtml = simQids.length
-      ? `<div class="inner-fold" style="padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-           <span style="font-size:13px;font-weight:600;color:#1e293b;">🔗 相似真题跳转（${simQids.length}题）</span>
-           <button type="button" class="btn btn-sm btn-primary" data-kp-sim-btn="${esc(q.question_id)}" data-jump-qids="${esc(simQids.join(","))}" data-jump-title="${esc(formatCpaTitle(q, false))} · 相似真题">弹窗查看相似真题 →</button>
-         </div>`
-      : `<div class="inner-fold" style="padding:8px 12px;color:#64748b;font-size:13px;">🔗 相似真题跳转（当前知识点暂无关联）</div>`;
+    const simFoldHtml = `
+      <details class="inner-fold" data-kp-sim-box="${esc(q.question_id)}">
+        <summary data-kp-sim-summary="${esc(q.question_id)}">🔗 相似真题跳转（${simList.length}题）</summary>
+        <div class="inner-fold-body" data-kp-sim-list="${esc(q.question_id)}">
+          ${buildSimilarListHtml(simList)}
+        </div>
+      </details>
+    `;
 
     const savedNote = USER_DATA.questionNotes[q.question_id] || "";
     const noteBoxHtml = `
@@ -2209,29 +2336,28 @@
 
     let overrideHtml = "";
     if (viewMode === "coach" && DATA.cpaTree && DATA.cpaTree.kps_by_id) {
-      const allKps = Object.values(DATA.cpaTree.kps_by_id);
       const curMain = activeKp.kp_id || "";
-      const curSecStr = kps
-        .slice(1)
-        .map((k) => k.kp_id)
-        .join(", ");
+      const secKps = kps.slice(1).map((k) => k.kp_id).filter(Boolean);
       overrideHtml = `
         <details class="inner-fold" style="margin-top:8px;">
           <summary>🛠️ 微调本题归属知识点（本地保存至个人数据）</summary>
           <div class="inner-fold-body">
-            <div style="display:grid;gap:8px;">
-              <label style="font-size:12.5px;">主考点：
-                <select class="cpa-kp-select" data-ov-main="${esc(q.question_id)}" style="width:100%;margin-top:4px;">
-                  ${allKps
-                    .map((k) => `<option value="${esc(k.kp_id)}" ${k.kp_id === curMain ? "selected" : ""}>${esc(k.chapter_id)} · ${esc(k.kp_title)} (${esc(k.kp_id)})</option>`)
-                    .join("")}
-                </select>
-              </label>
-              <label style="font-size:12.5px;">综合考点 ID（多个用英文逗号分隔，如 CH19-S04-K01）：
-                <input type="text" class="gb-input" style="width:100%;margin-top:4px;" data-ov-sec="${esc(q.question_id)}" value="${esc(curSecStr)}" />
-              </label>
-              <div>
+            <div class="kp-ov-editor" data-ov-editor="${esc(q.question_id)}">
+              <div class="kp-ov-row">
+                <span class="kp-ov-badge kp-ov-badge-main">主考点</span>
+                <div class="kp-ov-select-wrap">
+                  <select class="cpa-kp-select" data-ov-main="${esc(q.question_id)}" style="width:100%;">
+                    ${buildKpSelectOptionsHtml(curMain)}
+                  </select>
+                </div>
+              </div>
+              <div data-ov-sec-list="${esc(q.question_id)}" style="display:flex;flex-direction:column;gap:6px;">
+                ${secKps.map((kid, idx) => buildSecondaryKpRowHtml(q.question_id, idx, kid)).join("")}
+              </div>
+              <div class="kp-ov-actions">
+                <button type="button" class="btn btn-sm btn-ghost" data-ov-add="${esc(q.question_id)}">+ 添加综合考点</button>
                 <button type="button" class="btn btn-sm btn-primary" data-save-kp-ov="${esc(q.question_id)}">💾 保存本地归属调整</button>
+                <button type="button" class="btn btn-sm btn-ghost" data-reset-kp-ov="${esc(q.question_id)}">↩️ 恢复默认</button>
               </div>
             </div>
           </div>
@@ -2251,7 +2377,7 @@
         </details>
         ${anFoldHtml}
         ${tbFoldHtml}
-        ${simBtnHtml}
+        ${simFoldHtml}
       </div>
       ${noteBoxHtml}
       ${overrideHtml}
@@ -2922,7 +3048,7 @@
             : extras;
 
         return `
-          <div class="q-card">
+          <div class="q-card" data-cpa-qid="${esc(q.question_id)}">
             <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(hdr)}</span></div>
             <div class="readable-text">${esc(q.stem)}</div>
             ${bodyBlock}
@@ -3240,8 +3366,7 @@
         const relHtml =
           relIds.length === 0
             ? `<div class="q-meta">暂无直接关联的 2019–2023 真题。</div>`
-            : `<div style="margin-bottom:10px;"><button type="button" class="btn btn-sm btn-primary" data-jump-qids="${esc(relIds.join(","))}" data-jump-title="${esc(ex.title)} · 关联历年真题">🪟 弹窗精练全部 ${relIds.length} 道关联真题</button></div>` +
-              relIds
+            : relIds
                 .map((rqid) => {
                   const rq = qLookup[rqid];
                   if (!rq) return "";
@@ -3251,7 +3376,7 @@
                 .join("");
 
         return `
-          <div class="q-card">
+          <div class="q-card" data-cpa-exid="${esc(ex.example_id)}">
             <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(hdr)}</span></div>
             <details class="inner-fold" ${autoOpen ? "open" : ""} data-lazy-gallery data-lazy-items="${esc(lazyExImg)}">
               <summary>📖 展开例题：原书高清截图（免OCR错字） ↔ OCR 清洗文本 ↔ 关联历年真题（${relIds.length}项）</summary>
@@ -3690,11 +3815,211 @@
     svgEl.outerHTML = `<div class="muted" style="padding:16px;">思维导图引擎加载中或离线不可用，请直接在下方 Markdown 编辑区查看与编辑结构化笔记。</div>`;
   }
 
+  function enhanceSearchableSelects(container) {
+    if (!container) return;
+    container.querySelectorAll("select").forEach((sel) => {
+      if (sel.dataset.comboEnhanced === "1" || sel.closest(".gtedu-combo")) return;
+      sel.dataset.comboEnhanced = "1";
+
+      const wrap = document.createElement("div");
+      wrap.className = "gtedu-combo";
+      sel.parentNode.insertBefore(wrap, sel);
+      sel.style.display = "none";
+      wrap.appendChild(sel);
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "gtedu-combo-btn";
+      btn.disabled = sel.disabled;
+
+      const lblSpan = document.createElement("span");
+      lblSpan.className = "gtedu-combo-label";
+      const caret = document.createElement("span");
+      caret.className = "gtedu-combo-caret";
+      caret.textContent = "▾";
+      btn.appendChild(lblSpan);
+      btn.appendChild(caret);
+      wrap.appendChild(btn);
+
+      const pop = document.createElement("div");
+      pop.className = "gtedu-combo-pop hidden";
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "gtedu-combo-input";
+      inp.autocomplete = "off";
+      const list = document.createElement("div");
+      list.className = "gtedu-combo-list";
+      pop.appendChild(inp);
+      pop.appendChild(list);
+      wrap.appendChild(pop);
+
+      const syncLabel = () => {
+        const opt = sel.options[sel.selectedIndex];
+        lblSpan.textContent = opt ? opt.textContent : "";
+        btn.disabled = sel.disabled;
+      };
+      syncLabel();
+
+      let focusIdx = -1;
+      const renderList = (query) => {
+        const tokens = String(query || "")
+          .trim()
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean);
+        const opts = Array.from(sel.options).map((o, i) => ({
+          idx: i,
+          value: o.value,
+          text: o.textContent || "",
+          selected: o.value === sel.value,
+        }));
+        const matched = tokens.length
+          ? opts.filter((o) => {
+              const hay = (o.text + " " + o.value).toLowerCase();
+              return tokens.every((t) => hay.includes(t));
+            })
+          : opts;
+
+        list.innerHTML = "";
+        focusIdx = -1;
+        if (!matched.length) {
+          const empty = document.createElement("div");
+          empty.className = "gtedu-combo-empty";
+          empty.textContent = "无匹配项";
+          list.appendChild(empty);
+          return;
+        }
+        matched.forEach((o) => {
+          const item = document.createElement("div");
+          item.className = "gtedu-combo-opt" + (o.selected ? " is-selected" : "");
+          item.textContent = o.text;
+          item.dataset.optValue = o.value;
+          item.addEventListener("mousedown", (ev) => {
+            ev.preventDefault();
+            sel.value = o.value;
+            syncLabel();
+            pop.classList.add("hidden");
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+          });
+          list.appendChild(item);
+        });
+      };
+
+      const openPop = () => {
+        if (sel.disabled) return;
+        document.querySelectorAll(".gtedu-combo-pop").forEach((p) => {
+          if (p !== pop) p.classList.add("hidden");
+        });
+        inp.value = "";
+        renderList("");
+        pop.classList.remove("hidden");
+        inp.focus();
+      };
+
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (pop.classList.contains("hidden")) openPop();
+        else pop.classList.add("hidden");
+      });
+
+      inp.addEventListener("input", () => renderList(inp.value));
+      inp.addEventListener("keydown", (ev) => {
+        const items = Array.from(list.querySelectorAll(".gtedu-combo-opt"));
+        if (ev.key === "Escape") {
+          pop.classList.add("hidden");
+          btn.focus();
+        } else if (ev.key === "ArrowDown" && items.length) {
+          ev.preventDefault();
+          focusIdx = Math.min(items.length - 1, focusIdx + 1);
+          items.forEach((el, i) => el.classList.toggle("is-focused", i === focusIdx));
+          items[focusIdx].scrollIntoView({ block: "nearest" });
+        } else if (ev.key === "ArrowUp" && items.length) {
+          ev.preventDefault();
+          focusIdx = Math.max(0, focusIdx - 1);
+          items.forEach((el, i) => el.classList.toggle("is-focused", i === focusIdx));
+          items[focusIdx].scrollIntoView({ block: "nearest" });
+        } else if (ev.key === "Enter" && items.length) {
+          ev.preventDefault();
+          const target = items[focusIdx >= 0 ? focusIdx : 0];
+          if (target) {
+            sel.value = target.dataset.optValue;
+            syncLabel();
+            pop.classList.add("hidden");
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+      });
+
+      sel.addEventListener("change", syncLabel);
+    });
+  }
+
+  function jumpToCpaPracticeQuestion(qid) {
+    if (!DATA.cpaData || !qid) return;
+    document.getElementById("question-modal")?.classList.add("hidden");
+
+    const tmaps = buildCpaMaps();
+    const dfAll = enrichCpaList(DATA.cpaData.questions || [], tmaps);
+    const targetQ = dfAll.find((x) => x.question_id === qid);
+    if (!targetQ) {
+      showToast("⚠️ 未在题库中找到该题目");
+      return;
+    }
+
+    STATE.subject = "cpa";
+    document.querySelectorAll(".seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-subject") === "cpa");
+    });
+    const gkRoot = document.getElementById("gk-root");
+    const cpaRoot = document.getElementById("cpa-root");
+    if (gkRoot) gkRoot.hidden = true;
+    if (cpaRoot) cpaRoot.hidden = false;
+
+    const p = STATE.cpa.prac;
+    STATE.cpa.tab = "prac";
+    p.gran = "fine";
+    p.l1 = targetQ.l1_id || "ALL";
+    p.l2 = targetQ.l2_id || "ALL";
+    p.l3 = targetQ.l3_id || "ALL";
+    p.statusFilter = "all";
+    p.yrMin = Math.min(p.yrMin, targetQ.year);
+    p.yrMax = Math.max(p.yrMax, targetQ.year);
+    if (!p.qtypes.includes(targetQ.qtype)) {
+      p.qtypes = [...p.qtypes, targetQ.qtype];
+    }
+
+    const qtSet = new Set(p.qtypes);
+    const filtered = dfAll.filter((q) => {
+      if (q.year < p.yrMin || q.year > p.yrMax || !qtSet.has(q.qtype)) return false;
+      if (p.l1 !== "ALL" && q.l1_id !== p.l1) return false;
+      if (p.l2 !== "ALL" && !(q.l2_id === p.l2 || (p.includeCross && (q.cross_chapters || []).includes(p.l2)))) return false;
+      if (p.l3 !== "ALL" && q.l3_id !== p.l3) return false;
+      return true;
+    });
+    const sorted = sortQuestions(filtered, p.sort, CPA_DIFF_RANK, p.seed, (a, b) => a.global_qno - b.global_qno);
+    const idx = sorted.findIndex((x) => x.question_id === qid);
+    const pageSize = 8;
+    p.page = idx >= 0 ? Math.floor(idx / pageSize) + 1 : 1;
+
+    renderCpa();
+    updateSubjectCaption();
+    requestAnimationFrame(() => {
+      const card = document.querySelector(`[data-cpa-qid="${CSS.escape(qid)}"]`);
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+        card.classList.add("q-card-highlight");
+        setTimeout(() => card.classList.remove("q-card-highlight"), 2600);
+      }
+    });
+    showToast(`🎯 已定位至「${targetQ.l2_short || targetQ.l2_id} › ${targetQ.l3_name || targetQ.l3_id}」`);
+  }
+
   function openQuestionModal(qids, title) {
     const modal = document.getElementById("question-modal");
     const ttlEl = document.getElementById("qmodal-title");
     const subEl = document.getElementById("qmodal-sub");
     const bodyEl = document.getElementById("qmodal-body");
+    const fsBtn = document.getElementById("qmodal-fullscreen-btn");
     if (!modal || !bodyEl || !DATA.cpaData) return;
 
     const idList = String(qids || "")
@@ -3708,9 +4033,18 @@
     for (const q of enrichCpaList(DATA.cpaData.questions || [], tmaps)) qLookup[q.question_id] = q;
 
     if (ttlEl) ttlEl.textContent = title || "真题精准直达";
-    if (subEl) subEl.textContent = `共命中 ${idList.length} 道关联真题（原位弹窗查看，不丢失当前阅读位置）`;
+    if (subEl) subEl.textContent = `原位弹窗精览（点击右上角或卡片按钮可全屏定位至分层分类主考点）`;
 
     const matched = idList.map((id) => qLookup[id]).filter(Boolean);
+    if (fsBtn) {
+      if (matched.length) {
+        fsBtn.classList.remove("hidden");
+        fsBtn.setAttribute("data-fullscreen-qid", matched[0].question_id);
+      } else {
+        fsBtn.classList.add("hidden");
+      }
+    }
+
     if (!matched.length) {
       bodyEl.innerHTML = `<p class="muted">未找到对应的真题记录（${esc(idList.join(", "))}）。</p>`;
     } else {
@@ -3719,13 +4053,17 @@
           const curSt = PROGRESS.cpa[q.question_id] || "未练习";
           return `
             <div class="q-card" style="margin-bottom:14px;">
-              <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span></div>
+              <div class="q-header" style="justify-content:space-between;">
+                <div>${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span></div>
+                <button type="button" class="btn btn-sm btn-ghost" data-fullscreen-qid="${esc(q.question_id)}">⛶ 全屏定位至分层分类</button>
+              </div>
               <div class="readable-text">${esc(q.stem)}</div>
               ${cpaCardExtrasHtml(q, tmaps, parentMap, "stu")}
               ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
             </div>`;
         })
         .join("");
+      enhanceSearchableSelects(bodyEl);
     }
     modal.classList.remove("hidden");
   }
@@ -3760,9 +4098,17 @@
     });
 
     document.addEventListener("click", (e) => {
+      if (!e.target.closest(".gtedu-combo")) {
+        document.querySelectorAll(".gtedu-combo-pop").forEach((p) => p.classList.add("hidden"));
+      }
       const img = e.target.closest("img.q-img");
       if (img && img.getAttribute("src")) {
         openLightbox(img.src, img.getAttribute("data-zoom-title") || "原题高清大图");
+        return;
+      }
+      const fsBtn = e.target.closest("[data-fullscreen-qid]");
+      if (fsBtn) {
+        jumpToCpaPracticeQuestion(fsBtn.getAttribute("data-fullscreen-qid"));
         return;
       }
       const jumpBtn = e.target.closest("[data-jump-qids]");
@@ -3782,18 +4128,78 @@
         }
         return;
       }
+      const addOvBtn = e.target.closest("[data-ov-add]");
+      if (addOvBtn) {
+        const qid = addOvBtn.getAttribute("data-ov-add");
+        const listEl = document.querySelector(`[data-ov-sec-list="${CSS.escape(qid)}"]`);
+        if (listEl) {
+          const allKps = Object.values((DATA.cpaTree && DATA.cpaTree.kps_by_id) || {});
+          const defId = allKps.length ? allKps[0].kp_id : "";
+          const idx = listEl.querySelectorAll(".kp-ov-row").length;
+          const temp = document.createElement("div");
+          temp.innerHTML = buildSecondaryKpRowHtml(qid, idx, defId);
+          const row = temp.firstElementChild;
+          listEl.appendChild(row);
+          enhanceSearchableSelects(row);
+        }
+        return;
+      }
+      const remOvBtn = e.target.closest("[data-ov-remove]");
+      if (remOvBtn) {
+        const qid = remOvBtn.getAttribute("data-ov-remove");
+        const row = remOvBtn.closest(".kp-ov-row");
+        const listEl = document.querySelector(`[data-ov-sec-list="${CSS.escape(qid)}"]`);
+        if (row) row.remove();
+        if (listEl) {
+          listEl.querySelectorAll(".kp-ov-row").forEach((r, i) => {
+            r.setAttribute("data-ov-sec-row", String(i));
+            const b = r.querySelector(".kp-ov-badge-sec");
+            if (b) b.textContent = `综合 ${i + 1}`;
+          });
+        }
+        return;
+      }
+      const promOvBtn = e.target.closest("[data-ov-promote]");
+      if (promOvBtn) {
+        const qid = promOvBtn.getAttribute("data-ov-promote");
+        const row = promOvBtn.closest(".kp-ov-row");
+        const mainSel = document.querySelector(`[data-ov-main="${CSS.escape(qid)}"]`);
+        const secSel = row ? row.querySelector(`[data-ov-sec-item="${CSS.escape(qid)}"]`) : null;
+        if (mainSel && secSel) {
+          const oldMain = mainSel.value;
+          mainSel.value = secSel.value;
+          secSel.value = oldMain;
+          mainSel.dispatchEvent(new Event("change", { bubbles: true }));
+          secSel.dispatchEvent(new Event("change", { bubbles: true }));
+          showToast("↕️ 已与主考点互换（点击保存后生效）");
+        }
+        return;
+      }
+      const resetOvBtn = e.target.closest("[data-reset-kp-ov]");
+      if (resetOvBtn) {
+        const qid = resetOvBtn.getAttribute("data-reset-kp-ov");
+        delete USER_DATA.cpaKpOverrides[qid];
+        saveStorageMap(STORAGE_KEYS.kpOverrides, USER_DATA.cpaKpOverrides);
+        syncUnifiedLocalData();
+        if (STATE.subject === "cpa") renderCpa();
+        showToast("↩️ 已恢复该题官方默认知识点归属");
+        return;
+      }
       const saveOvBtn = e.target.closest("[data-save-kp-ov]");
       if (saveOvBtn) {
         const qid = saveOvBtn.getAttribute("data-save-kp-ov");
         const mainSel = document.querySelector(`[data-ov-main="${CSS.escape(qid)}"]`);
-        const secInp = document.querySelector(`[data-ov-sec="${CSS.escape(qid)}"]`);
+        const secSels = Array.from(document.querySelectorAll(`[data-ov-sec-item="${CSS.escape(qid)}"]`));
         const mainId = mainSel ? mainSel.value : "";
-        const secIds = secInp
-          ? secInp.value
-              .split(",")
-              .map((s) => s.trim())
-              .filter((s) => s && s !== mainId)
-          : [];
+        const secIds = [];
+        const seen = new Set([mainId]);
+        for (const s of secSels) {
+          const val = (s.value || "").trim();
+          if (val && !seen.has(val)) {
+            seen.add(val);
+            secIds.push(val);
+          }
+        }
         if (mainId) {
           USER_DATA.cpaKpOverrides[qid] = { kp_ids: [mainId, ...secIds] };
           saveStorageMap(STORAGE_KEYS.kpOverrides, USER_DATA.cpaKpOverrides);
@@ -3828,6 +4234,13 @@
         if (sumEl) {
           sumEl.textContent = pages.length ? `📕 查看 2026 教材（p.${pages.join(", p.")}）` : "📕 查看 2026 教材对应章节";
         }
+        const tbDet = document.querySelector(`[data-kp-tb-details="${CSS.escape(qid)}"]`);
+        if (tbDet && pages.length) {
+          tbDet.setAttribute("data-tb-start", String(pages[0]));
+          tbDet.setAttribute("data-tb-end", String(pages[pages.length - 1]));
+          tbDet.dataset.loaded = "0";
+          if (tbDet.open) hydratePageBrowser(tbDet);
+        }
         const exEl = document.querySelector(`[data-kp-excerpts="${CSS.escape(qid)}"]`);
         if (exEl) {
           const exs = (kp.textbook_excerpts || []).slice(0, 3);
@@ -3835,16 +4248,33 @@
             ? exs.map((ex) => `<blockquote style="margin:4px 0;padding:6px 10px;background:#f8fafc;border-left:3px solid #3b82f6;font-size:12.5px;">${esc(ex)}</blockquote>`).join("")
             : `<div class="q-meta">可翻看下方 2026 官方教材原页：</div>`;
         }
-        const simBtn = document.querySelector(`[data-kp-sim-btn="${CSS.escape(qid)}"]`);
-        if (simBtn) {
-          const sims = (kp.similar_questions && kp.similar_questions.length ? kp.similar_questions : q.similar_questions || [])
-            .map((s) => s.qid)
-            .filter(Boolean);
-          simBtn.setAttribute("data-jump-qids", sims.join(","));
-          simBtn.disabled = sims.length === 0;
+        const simList = kp.similar_questions && kp.similar_questions.length ? kp.similar_questions : q.similar_questions || [];
+        const simSum = document.querySelector(`[data-kp-sim-summary="${CSS.escape(qid)}"]`);
+        if (simSum) simSum.textContent = `🔗 相似真题跳转（${simList.length}题）`;
+        const simBox = document.querySelector(`[data-kp-sim-list="${CSS.escape(qid)}"]`);
+        if (simBox) simBox.innerHTML = buildSimilarListHtml(simList);
+
+        const secList = document.querySelector(`[data-ov-sec-list="${CSS.escape(qid)}"]`);
+        if (secList) {
+          secList.querySelectorAll(".kp-ov-row").forEach((r, rIdx) => {
+            r.classList.toggle("is-active-slot", idx > 0 && rIdx === idx - 1);
+          });
         }
       }
     });
+
+    // Automatically enhance all native <select> elements into silent searchable comboboxes
+    const obs = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        m.addedNodes.forEach((n) => {
+          if (n.nodeType === 1) enhanceSearchableSelects(n);
+        });
+      }
+    });
+    const gkRoot = document.getElementById("gk-root");
+    const cpaRoot = document.getElementById("cpa-root");
+    if (gkRoot) obs.observe(gkRoot, { childList: true, subtree: true });
+    if (cpaRoot) obs.observe(cpaRoot, { childList: true, subtree: true });
 
     document.addEventListener("input", (e) => {
       if (e.target && e.target.id === "cpa-map-filter") {

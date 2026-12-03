@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>🎯 GT EDU · 应试看板 — 科学应试结构化真题与教材知识系统</title>
+    <title>🎯 GT EDU · 应试看板 — 看板介绍</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -12,9 +12,9 @@
       <div class="nav-inner">
         <a class="nav-brand" href="/exam-dashboard-intro/">🎯 GT EDU · 应试看板</a>
         <nav class="nav-links">
-          <a href="#features">核心特性</a>
-          <a href="#architecture">体系架构</a>
-          <a href="#data-privacy">数据自享</a>
+          <a href="#philosophy">设计理念</a>
+          <a href="#showcase">功能细节</a>
+          <a href="#data-ownership">数据自享</a>
           <a href="/">返回博客</a>
           <a class="nav-cta" href="/exam-dashboard/">进入看板</a>
         </nav>
@@ -22,124 +22,151 @@
     </header>
 
     <main>
+      <!-- 第一屏：极简主视觉 + 超大实景截图舞台 -->
       <section class="hero">
+        <div class="hero-glow" aria-hidden="true"></div>
         <div class="hero-inner">
-          <p class="hero-eyebrow">GT EDU · EXAM DASHBOARD</p>
-          <h1 class="hero-title">把真题、考纲与教材，<br />放进同一套结构化坐标系。</h1>
+          <p class="hero-eyebrow">GT EDU · EXAM DASHBOARD · 看板介绍</p>
+          <h1 class="hero-title">🎯 GT EDU · 应试看板</h1>
           <p class="hero-couplet">逢难不避躬身解，遇事求真着力行</p>
           <p class="hero-desc">
-            面向 CPA《会计》与高考数学的科学应试工作台。从官方五年真题详解、2026 考纲五层知识树，到官方教材精准页段与全书结构化笔记——<strong>免费使用 · 数据自享</strong>。
+            面向各类应试的科学结构化训练看板（目前已收录 CPA《会计》考试与高考数学）。
+            <span class="hero-badge">免费使用 · 数据自享</span>
           </p>
           <div class="hero-actions">
             <a class="btn-primary" href="/exam-dashboard/">立即进入应试看板</a>
-            <a class="btn-secondary" href="#features">了解设计理念</a>
+            <a class="btn-secondary" href="#philosophy">了解设计理念</a>
           </div>
-          <div class="hero-metrics">
-            <div class="metric-pill">
-              <span class="metric-val">203 项</span>
-              <span class="metric-lbl">CPA 会计 5 年真题精拆（含 20 道主观母题）</span>
+
+          <div class="stage-frame">
+            <div class="stage-chrome">
+              <span class="dot dot-r"></span>
+              <span class="dot dot-y"></span>
+              <span class="dot dot-g"></span>
+              <span class="stage-url">gtedu.progress612.workers.dev/exam-dashboard/</span>
             </div>
-            <div class="metric-pill">
-              <span class="metric-val">437 例</span>
-              <span class="metric-lbl">CPA 官方教材全 30 章例题逐题关联真题</span>
-            </div>
-            <div class="metric-pill">
-              <span class="metric-val">2,167 题</span>
-              <span class="metric-lbl">高考数学 2017–2026 十年百卷原题全索引</span>
-            </div>
+            <img src="./img/shot_hero_dashboard.webp" alt="GT EDU 应试看板主界面实景：考情占比、官方考点地图与环形下钻" loading="eager" />
           </div>
         </div>
       </section>
 
-      <section id="features" class="section">
+      <!-- 第二屏：设计理念巨幕（少字大字 + 官方四源 PDF 封面阵列） -->
+      <section id="philosophy" class="philosophy-stage">
+        <div class="philosophy-glow" aria-hidden="true"></div>
+        <div class="section-inner">
+          <div class="philosophy-head">
+            <p class="eyebrow-light">DESIGN PHILOSOPHY</p>
+            <h2 class="philosophy-headline">标准化是基础，<br />个性化是优势。</h2>
+            <p class="philosophy-lead">
+              全部背景资料源自<strong>官方真题、官方解析、官方教材与官方考纲</strong>。由此淬炼出结构化笔记与分层分类题库，让每一道题精准锚定到对应考点。哪里薄弱，就定向攻坚哪里——再在标准底座之上，沉淀只属于你自己的感悟与微调。
+            </p>
+          </div>
+
+          <div class="pillars-row">
+            <div class="glass-pillar">
+              <span class="pillar-num">01</span>
+              <h3>全官方四源底座</h3>
+              <p>真题、解析、教材、考纲四源互相印证，拒绝二手拼凑与错漏。</p>
+            </div>
+            <div class="glass-pillar">
+              <span class="pillar-num">02</span>
+              <h3>结构化笔记与题库</h3>
+              <p>一题一码精确落点，用考纲知识树串联起成体系的训练路径。</p>
+            </div>
+            <div class="glass-pillar">
+              <span class="pillar-num">03</span>
+              <h3>越弱越攻的科学闭环</h3>
+              <p>按板块、章节、细考点精准筛题，集中精力专攻薄弱高频域。</p>
+            </div>
+          </div>
+
+          <div class="covers-showcase">
+            <figure class="cover-card">
+              <img src="./img/cover_cpa_textbook.webp" alt="2026年CPA官方教材（会计）封面" loading="lazy" />
+              <figcaption>2026 CPA《会计》官方教材</figcaption>
+            </figure>
+            <figure class="cover-card">
+              <img src="./img/cover_cpa_analysis.webp" alt="2024会计五年真题详解封面" loading="lazy" />
+              <figcaption>官方五年真题详解与考点地图</figcaption>
+            </figure>
+            <figure class="cover-card">
+              <img src="./img/cover_cpa_syllabus.webp" alt="2026CPA考纲封面" loading="lazy" />
+              <figcaption>2026 CPA 专业阶段考纲</figcaption>
+            </figure>
+            <figure class="cover-card">
+              <img src="./img/cover_gk_analysis.webp" alt="高考数学官方试题分析封面" loading="lazy" />
+              <figcaption>高考数学官方试题分析与课标</figcaption>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <!-- 第三屏：详细功能图文画廊（详细内容下沉区） -->
+      <section id="showcase" class="section">
         <div class="section-inner">
           <div class="section-head">
-            <p class="section-eyebrow">CORE CAPABILITIES</p>
-            <h2>为自主备考与教研拆解而生</h2>
-            <p class="section-sub">告别按年份堆砌的机械刷题，用“层级 · 不重不漏 · 封闭域”重新组织每一道真题。</p>
+            <p class="section-eyebrow">WORKFLOW DETAILS</p>
+            <h2>从看懂到做对，每一步都有据可依</h2>
+            <p class="section-sub">把复杂的考纲拆解、教材定位与跨题联动，放进克制高效的单屏交互中。</p>
           </div>
 
-          <div class="bento-grid">
-            <article class="bento-card bento-wide">
-              <span class="bento-tag">CPA 会计 · 考情与考点地图</span>
-              <h3>官方五年考点地图与三层点击下钻</h3>
-              <p>
-                完整数字化还原官方《五年真题详解》考点地图。点击表格中任意年份题号，即可在当前页面原位弹窗精练原题，配合六大板块、30 章与 392 个考纲细目环形下钻，一眼锁定高频命题域。
-              </p>
+          <div class="feature-rows">
+            <article class="feature-row">
+              <div class="feature-copy">
+                <span class="feature-tag">分层分类精析 · 2×2 模板</span>
+                <h3>每道题下方，都是完整的四维作战面板</h3>
+                <p>
+                  支持「自练视图」与「全透视 & 组卷视图」自由切换。同一道题内可通过关联知识点下拉框切换主考点与综合考点；官方答案、翻页式《真题详解》原页、翻页式 2026 官方教材精准页段与相似真题列表按 2×2 整齐排布，不失焦、不跳页。
+                </p>
+              </div>
+              <div class="feature-media glass-frame">
+                <img src="./img/shot_2x2_card.webp" alt="CPA分层分类练习2x2精析卡片实景" loading="lazy" />
+              </div>
             </article>
 
-            <article class="bento-card">
-              <span class="bento-tag">一对多精准映射</span>
-              <h3>多考点联动 2×2 卡片</h3>
-              <p>
-                针对综合题跨章考察特点，支持在同一题内切换主考点与综合考点下拉框，一键直达官方答案、真题详解原页、2026 教材精准页段与相似真题弹窗。
-              </p>
+            <article class="feature-row feature-row-rev">
+              <div class="feature-copy">
+                <span class="feature-tag">例题 × 真题双向闭环</span>
+                <h3>437 道教材例题，精准牵引历年真题</h3>
+                <p>
+                  不再孤立看教材例题。每一道例题都依据核心知识点精确关联历年考题，原书高清截图、清洗文本与关联真题同框切换，点击单题即可弹窗精练并一键全屏定位至对应主考点。
+                </p>
+              </div>
+              <div class="feature-media glass-frame">
+                <img src="./img/shot_examples_loop.webp" alt="CPA全书教材例题库原书截图实景" loading="lazy" />
+              </div>
             </article>
 
-            <article class="bento-card">
-              <span class="bento-tag">全书 30 章结构化笔记</span>
-              <h3>实时 Markmap 与挖空自测</h3>
-              <p>
-                覆盖 CPA 会计全书 30 章与总纲，提供“完整版思维导图 + Markdown”与“挖空自测版”双视图，支持直接在浏览器中编辑并导出个人笔记。
-              </p>
-            </article>
-
-            <article class="bento-card">
-              <span class="bento-tag">全书 437 教材例题</span>
-              <h3>例题与真题双向闭环</h3>
-              <p>
-                基于考纲核心知识点精确连接教材例题与历年真题，支持原书高清截图、清洗文本与关联真题同框对照，打通“看懂例题”到“做对真题”的最后一公里。
-              </p>
-            </article>
-
-            <article class="bento-card bento-wide">
-              <span class="bento-tag">高考数学 · 十年百卷</span>
-              <h3>2017–2026 全国卷与新课标全覆盖</h3>
-              <p>
-                依据 2025 修订版新课标与人教 A 版教材体系，按 5 条主线、19 个单元与 S1/S2/S3 思维分层归类 2,167 道高考原题，支持分省考情对比与自定义组卷练习。
-              </p>
+            <article class="feature-row">
+              <div class="feature-copy">
+                <span class="feature-tag">全书 30 章结构化笔记</span>
+                <h3>实时 Markmap 导图与挖空主动回忆</h3>
+                <p>
+                  内置全书总纲、标杆联动专题及全 30 章结构化笔记。提供「完整版（思维导图 ＋ Markdown）」与「挖空自测版」双视图，支持在浏览器中直接改写 Markdown 并实时刷新导图。
+                </p>
+              </div>
+              <div class="feature-media glass-frame">
+                <img src="./img/shot_markmap_notes.webp" alt="CPA全30章实时Markmap思维导图实景" loading="lazy" />
+              </div>
             </article>
           </div>
         </div>
       </section>
 
-      <section id="architecture" class="section section-alt">
+      <!-- 第四屏：数据自享与使用入口 -->
+      <section id="data-ownership" class="section section-alt">
         <div class="section-inner">
-          <div class="section-head">
-            <p class="section-eyebrow">ARCHITECTURE</p>
-            <h2>静态极速分发，动态轻盈交互</h2>
-            <p class="section-sub">全部题库、考纲索引与高清原页经预处理后全球边缘分发，毫秒级检索零卡顿。</p>
-          </div>
-          <div class="arch-grid">
-            <div class="arch-step">
-              <div class="arch-num">01</div>
-              <h3>离线零幻觉索引</h3>
-              <p>真题、解析页、考点地图与官方教材全部由本地结构化流水线精确对齐，每条映射均可追溯至原书页码。</p>
+          <div class="ownership-card">
+            <p class="section-eyebrow">FREE TO USE · DATA OWNERSHIP</p>
+            <h2>免费使用 · 数据自享</h2>
+            <p class="ownership-desc">
+              你的刷题进度（已掌握 / 待二刷 / 卡壳）、每道题的感悟与错因笔记、个人微调后的考点归属以及编辑后的结构化笔记，全部默认保存在本机浏览器中。右上角「个人数据」中心支持随时一键导出或恢复完整 JSON 备份。
+            </p>
+            <p class="ownership-warn">提示：目前看板更新较频，请及时下载保存好自己的数据。</p>
+            <div class="hero-actions" style="margin-top:26px;">
+              <a class="btn-primary" href="/exam-dashboard/">打开 GT EDU · 应试看板</a>
+              <a class="btn-secondary" href="/">回到个人博客</a>
             </div>
-            <div class="arch-step">
-              <div class="arch-num">02</div>
-              <h3>Edge + R2 高清加速</h3>
-              <p>2,000+ 高清试题裁切与原书扫描页托管于 Cloudflare R2，静态主站部署于 Cloudflare Workers，全国低延迟访问。</p>
-            </div>
-            <div class="arch-step">
-              <div class="arch-num">03</div>
-              <h3>D1 社区留言板</h3>
-              <p>内置基于 Cloudflare D1 的实名昵称防重名留言板，欢迎留下备考鼓励与功能建议，共建更好的学习工具。</p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <section id="data-privacy" class="section">
-        <div class="section-inner privacy-box">
-          <p class="section-eyebrow">DATA OWNERSHIP</p>
-          <h2>免费使用 · 数据自享</h2>
-          <p class="privacy-desc">
-            你的做题状态（已掌握 / 待二刷 / 卡壳）、题目感悟笔记、个人微调归属分类以及编辑后的结构化笔记，全部默认保存在你自己的浏览器本地。你可以随时在右上角「个人数据」中心一键导出或恢复完整 JSON 备份，数据完全属于你自己。
-          </p>
-          <p class="privacy-note">提示：目前看板更新较频，请及时下载保存好自己的数据。</p>
-          <div class="hero-actions" style="margin-top:24px;">
-            <a class="btn-primary" href="/exam-dashboard/">打开 GT EDU · 应试看板</a>
           </div>
         </div>
       </section>
