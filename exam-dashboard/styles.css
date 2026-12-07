@@ -904,32 +904,11 @@ details.inner-fold > summary {
   font-size: 14px;
 }
 
-/* Toast */
-.toast-container {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 90;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.toast {
-  background: #0f172a;
-  color: #ffffff;
-  padding: 10px 15px;
-  border-radius: 10px;
-  font-size: 13px;
-  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.22);
-  max-width: 340px;
-}
-
 /* Lightbox */
 .lightbox {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 3000;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -949,8 +928,9 @@ details.inner-fold > summary {
   z-index: 1;
   background: var(--surface);
   border-radius: var(--radius);
-  max-width: 94vw;
-  max-height: 92vh;
+  max-width: 96vw;
+  max-height: 94vh;
+  width: min(1120px, 96vw);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -966,9 +946,22 @@ details.inner-fold > summary {
   border-bottom: 1px solid var(--border);
 }
 
+.lightbox-header-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
 .lightbox-title {
   font-size: 13.5px;
   font-weight: 600;
+}
+
+.lightbox-pager-hint {
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .lightbox-body {
@@ -981,6 +974,7 @@ details.inner-fold > summary {
   display: block;
   max-width: 100%;
   height: auto;
+  margin: 0 auto;
 }
 
 /* Print Worksheet */
@@ -996,7 +990,7 @@ details.inner-fold > summary {
   body {
     background: #ffffff;
   }
-  #app-shell, #toast-container, #lightbox {
+  .topbar, .page-wrap, .modal-backdrop, #toast-root, #lightbox {
     display: none !important;
   }
   .print-sheet {
@@ -1113,7 +1107,7 @@ details.inner-fold > summary {
   position: fixed;
   top: 72px;
   right: 20px;
-  z-index: 2600;
+  z-index: 3200;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1805,4 +1799,144 @@ details.inner-fold > summary {
   font-size: 12.5px;
   color: #94a3b8;
   text-align: center;
+}
+
+/* ===== 2026-12-07 Page Stage Click Zones, OCR Drawer & Larger Note Box ===== */
+.page-topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.page-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.page-index-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: #334155;
+  background: #f1f5f9;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+.page-stage,
+.lightbox-stage {
+  position: relative;
+  display: inline-block;
+  width: 100%;
+  user-select: none;
+}
+.page-stage-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+.page-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease;
+}
+.page-zone-prev {
+  left: 0;
+  width: 30%;
+  justify-content: flex-start;
+  padding-left: 12px;
+  cursor: w-resize;
+}
+.page-zone-zoom {
+  left: 30%;
+  width: 40%;
+  cursor: zoom-in;
+}
+.page-zone-next {
+  right: 0;
+  width: 30%;
+  justify-content: flex-end;
+  padding-right: 12px;
+  cursor: e-resize;
+}
+.page-zone:hover:not(.is-disabled) {
+  background: rgba(15, 23, 42, 0.04);
+}
+.page-zone-hint {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  background: rgba(15, 23, 42, 0.58);
+  color: #ffffff;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 14px;
+  font-weight: 700;
+  pointer-events: none;
+}
+.page-zone:hover:not(.is-disabled) .page-zone-hint {
+  opacity: 1;
+}
+.page-zone.is-disabled {
+  cursor: default;
+}
+.lightbox-zone.hidden {
+  display: none;
+}
+.page-stage-tip {
+  font-size: 11.5px;
+  color: var(--text-light);
+  text-align: center;
+  margin-top: 6px;
+}
+
+.ocr-text-panel {
+  margin-top: 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  overflow: hidden;
+}
+.ocr-text-panel.hidden {
+  display: none;
+}
+.ocr-text-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: #f1f5f9;
+  border-bottom: 1px solid #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #334155;
+}
+.ocr-text-body {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.72;
+  color: #1e293b;
+  user-select: text;
+  background: #ffffff;
+}
+
+.qnote-textarea {
+  min-height: 150px;
+  padding: 10px 12px;
+  font-size: 13.5px;
+  line-height: 1.65;
+  resize: vertical;
 }
