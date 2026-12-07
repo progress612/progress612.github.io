@@ -152,16 +152,23 @@
       <div class="lightbox-backdrop"></div>
       <div class="lightbox-panel">
         <div class="lightbox-header">
-          <span id="lightbox-title" class="lightbox-title">高清原图</span>
+          <div class="lightbox-header-left">
+            <span id="lightbox-title" class="lightbox-title">高清原图</span>
+            <span id="lightbox-pager-hint" class="lightbox-pager-hint"></span>
+          </div>
           <button type="button" class="btn btn-primary btn-sm" id="lightbox-close">关闭 (Esc)</button>
         </div>
         <div class="lightbox-body">
-          <img id="lightbox-img" alt="原图预览" />
+          <div class="lightbox-stage" id="lightbox-stage">
+            <img id="lightbox-img" alt="原图预览" />
+            <div class="page-zone page-zone-prev lightbox-zone hidden" id="lightbox-zone-prev" title="点击上一页（←）"><span class="page-zone-hint">‹</span></div>
+            <div class="page-zone page-zone-next lightbox-zone hidden" id="lightbox-zone-next" title="点击下一页（→）"><span class="page-zone-hint">›</span></div>
+          </div>
         </div>
       </div>
     </div>
 
-    <div id="toast" class="toast" aria-live="polite"></div>
+    <div id="print-sheet" class="print-sheet" aria-hidden="true"></div>
 
     <script src="./vendor/echarts.min.js" defer></script>
     <script src="./vendor/d3.min.js" defer></script>

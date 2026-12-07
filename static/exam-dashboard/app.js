@@ -71,7 +71,11 @@
     cpaTree: null,
     cpaExamMap: null,
     cpaNotes: null,
+    cpaAnOcr: null,
   };
+
+  let cpaAnOcrPromise = null;
+  let activeLightboxPager = null;
 
   const LOADED_SUBJECTS = { gk: false, cpa: false };
 
@@ -176,7 +180,7 @@
         l3: "ALL",
         sec: "ALL",
         kw: "",
-        mode: "stu",
+        expandAll: false,
         statusFilter: "all",
         page: 1,
       },
@@ -231,16 +235,163 @@
     }
   }
 
-  function showToast(msg) {
-    const box = document.getElementById("toast-container");
+  function showToast(msg, type = "info") {
+    const box = document.getElementById("toast-root");
     if (!box) return;
     const el = document.createElement("div");
-    el.className = "toast";
+    const cls = type === "success" || type === "warn" || type === "error" ? ` ${type}` : "";
+    el.className = `toast-item${cls}`;
     el.textContent = msg;
     box.appendChild(el);
     setTimeout(() => {
       el.remove();
     }, 2600);
+  }
+
+  function cnNumToInt(str) {
+    const s = String(str || "").trim();
+    if (!s) return NaN;
+    if (/^\d+$/.test(s)) return parseInt(s, 10);
+    const digits = { "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9 };
+    const units = { "十": 10, "百": 100 };
+    let total = 0;
+    let current = 0;
+    let seen = false;
+    for (const ch of s) {
+      if (Object.prototype.hasOwnProperty.call(digits, ch)) {
+        current = digits[ch];
+        seen = true;
+      } else if (Object.prototype.hasOwnProperty.call(units, ch)) {
+        const u = units[ch];
+        total += (current === 0 && !seen ? 1 : current) * u;
+        current = 0;
+        seen = true;
+      }
+    }
+    return seen ? total + current : NaN;
+  }
+
+  function parseNaturalKey(str) {
+    return String(str || "")
+      .split(/(\d+)/)
+      .filter(Boolean)
+      .map((part) => (/^\d+$/.test(part) ? parseInt(part, 10) : part));
+  }
+
+  function compareNaturalId(a, b) {
+    const ka = parseNaturalKey(a);
+    const kb = parseNaturalKey(b);
+    const len = Math.max(ka.length, kb.length);
+    for (let i = 0; i < len; i++) {
+      if (i >= ka.length) return -1;
+      if (i >= kb.length) return 1;
+      const va = ka[i];
+      const vb = kb[i];
+      if (typeof va === "number" && typeof vb === "number") {
+        if (va !== vb) return va - vb;
+      } else {
+        const cmp = String(va).localeCompare(String(vb), "zh-CN", { numeric: true });
+        if (cmp !== 0) return cmp;
+      }
+    }
+    return 0;
+  }
+
+  function parseChapterNum(chId, chName) {
+    const mId = String(chId || "").match(/CH(\d+)/i);
+    if (mId) return parseInt(mId[1], 10);
+    const mCn = String(chName || "").match(/第([零〇一二两三四五六七八九十百\d]+)章/);
+    if (mCn) {
+      const n = cnNumToInt(mCn[1]);
+      if (!Number.isNaN(n)) return n;
+    }
+    return 9999;
+  }
+
+  function parseSectionOrder(secId, secText) {
+    const mId = String(secId || "").match(/-S(\d+)/i);
+    if (mId) return parseInt(mId[1], 10);
+    const mCn = String(secText || "").match(/第([零〇一二两三四五六七八九十百\d]+)节/);
+    if (mCn) {
+      const n = cnNumToInt(mCn[1]);
+      if (!Number.isNaN(n)) return n;
+    }
+    return 9999;
+  }
+
+  const GK_NATIONAL_ORDER = [
+    "新高考1卷",
+    "新高考2卷",
+    "全国1卷",
+    "全国2卷",
+    "全国3卷",
+    "全国甲卷",
+    "全国乙卷",
+    "全国卷(甲/乙合)",
+  ];
+
+  function sortGkSeries(list) {
+    return list.slice().sort((a, b) => {
+      const ia = GK_NATIONAL_ORDER.indexOf(a);
+      const ib = GK_NATIONAL_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return String(a).localeCompare(String(b), "zh-CN", { numeric: true });
+    });
+  }
+
+  async function ensureCpaAnalysisOcr() {
+    if (DATA.cpaAnOcr) return DATA.cpaAnOcr;
+    if (!cpaAnOcrPromise) {
+      cpaAnOcrPromise = fetchJsonChecked("./data/cpa_analysis_ocr.json")
+        .then((obj) => {
+          DATA.cpaAnOcr = obj || {};
+          return DATA.cpaAnOcr;
+        })
+        .catch(() => {
+          DATA.cpaAnOcr = {};
+          return DATA.cpaAnOcr;
+        });
+    }
+    return cpaAnOcrPromise;
+  }
+
+  async function copyTextToClipboard(text) {
+    const val = String(text || "");
+    if (!val) return false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(val);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function buildNoteBoxHtml(itemId, placeholder) {
+    const savedNote = USER_DATA.questionNotes[itemId] || "";
+    return `
+      <div class="cpa-note-box" style="margin-top:10px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:13px;">✏️ 个人感悟与错因笔记（本地保存）</strong>
+          <button type="button" class="btn btn-sm btn-ghost" data-save-qnote="${esc(itemId)}">💾 保存笔记</button>
+        </div>
+        <textarea class="gb-textarea qnote-textarea" rows="6" data-qnote-input="${esc(itemId)}" placeholder="${esc(placeholder || "记录易错点、核心思路或个人感悟...")}">${esc(savedNote)}</textarea>
+      </div>
+    `;
   }
 
   function mulberry32(seed) {
@@ -455,8 +606,19 @@
     if (!slot) return;
 
     const isDiscrete = detailsEl.hasAttribute("data-page-browser");
+    const ocrSource = detailsEl.getAttribute("data-ocr-source") || "";
+    const hasOcr = ocrSource === "cpa_an";
+
+    let pages = [];
+    let curIdx = 0;
+    let startP = 1;
+    let minP = 1;
+    let maxP = 1;
+    let curP = 1;
+    let chName = "官方教材";
+    let exactTxt = "";
+
     if (isDiscrete) {
-      let pages = [];
       try {
         pages = JSON.parse(detailsEl.getAttribute("data-pages") || "[]");
       } catch (_) {}
@@ -464,85 +626,175 @@
         slot.innerHTML = `<div class="q-meta">暂无可翻阅的原书页面。</div>`;
         return;
       }
-      let curIdx = 0;
-      slot.innerHTML = `
-        <div class="tb-pager">
-          <button type="button" class="btn btn-sm" data-tb-act="prev">‹ 上一页</button>
-          <span>页码：</span>
-          <input type="number" min="1" max="${pages.length}" value="1" data-tb-input />
-          <span data-tb-total>/ ${pages.length} 页</span>
-          <button type="button" class="btn btn-sm" data-tb-act="next">下一页 ›</button>
-        </div>
-        <div class="scan-figure">
-          <div class="scan-caption" data-tb-cap></div>
-          <img class="q-img" loading="lazy" data-tb-img alt="原书扫描页" />
-        </div>
-      `;
-      const inputEl = slot.querySelector("[data-tb-input]");
-      const prevBtn = slot.querySelector("[data-tb-act='prev']");
-      const nextBtn = slot.querySelector("[data-tb-act='next']");
-      const capEl = slot.querySelector("[data-tb-cap]");
-      const imgEl = slot.querySelector("[data-tb-img]");
-      const totEl = slot.querySelector("[data-tb-total]");
-
-      const updateIdx = (idxVal) => {
-        curIdx = Math.max(0, Math.min(pages.length - 1, (Number(idxVal) || 1) - 1));
-        const item = pages[curIdx];
-        inputEl.value = curIdx + 1;
-        prevBtn.disabled = curIdx <= 0;
-        nextBtn.disabled = curIdx >= pages.length - 1;
-        totEl.textContent = `/ ${pages.length} 页（p.${item.page || curIdx + 1}）`;
-        capEl.textContent = item.caption || `第 ${item.page || curIdx + 1} 页`;
-        imgEl.src = assetUrl(item.img);
-        imgEl.setAttribute("data-zoom-title", capEl.textContent);
-      };
-      prevBtn.addEventListener("click", () => updateIdx(curIdx));
-      nextBtn.addEventListener("click", () => updateIdx(curIdx + 2));
-      inputEl.addEventListener("change", () => updateIdx(inputEl.value));
-      updateIdx(1);
-      return;
+    } else {
+      startP = Number(detailsEl.getAttribute("data-tb-start") || 1);
+      const endP = Number(detailsEl.getAttribute("data-tb-end") || startP);
+      minP = Number(detailsEl.getAttribute("data-tb-ch-start") || startP);
+      maxP = Number(detailsEl.getAttribute("data-tb-ch-end") || Math.max(endP, minP));
+      if (minP > maxP) maxP = minP;
+      curP = Math.max(minP, Math.min(maxP, startP));
+      chName = detailsEl.getAttribute("data-tb-name") || "官方教材";
+      exactTxt = detailsEl.getAttribute("data-tb-exact") || "";
     }
 
-    const startP = Number(detailsEl.getAttribute("data-tb-start") || 1);
-    const endP = Number(detailsEl.getAttribute("data-tb-end") || startP);
-    const chName = detailsEl.getAttribute("data-tb-name") || "官方教材";
-    let curP = startP;
-
     slot.innerHTML = `
-      <div class="tb-pager">
-        <button type="button" class="btn btn-sm" data-tb-act="prev">‹ 上一页</button>
-        <span>页码：</span>
-        <input type="number" min="${startP}" max="${endP}" value="${curP}" data-tb-input />
-        <span>/ ${startP}–${endP}</span>
-        <button type="button" class="btn btn-sm" data-tb-act="next">下一页 ›</button>
-      </div>
       <div class="scan-figure">
-        <div class="scan-caption" data-tb-cap></div>
-        <img class="q-img" loading="lazy" data-tb-img alt="教材原页" />
+        <div class="page-topbar">
+          <div class="scan-caption" data-tb-cap style="margin-bottom:0;"></div>
+          <div class="page-topbar-actions">
+            <span class="page-index-badge" data-tb-badge></span>
+            ${hasOcr ? `<button type="button" class="btn btn-sm btn-ghost" data-ocr-toggle>📄 展开当前页 OCR 文本</button>` : ""}
+          </div>
+        </div>
+        <div class="page-stage">
+          <img class="page-stage-img" loading="lazy" data-tb-img alt="原书扫描页" />
+          <div class="page-zone page-zone-prev" data-zone-act="prev" title="点击左侧上一页"><span class="page-zone-hint">‹ 上一页</span></div>
+          <div class="page-zone page-zone-zoom" data-zone-act="zoom" title="点击中间放大预览（放大后也可翻页）"><span class="page-zone-hint">🔍 放大</span></div>
+          <div class="page-zone page-zone-next" data-zone-act="next" title="点击右侧下一页"><span class="page-zone-hint">下一页 ›</span></div>
+        </div>
+        <div class="page-stage-tip">提示：点击图片左侧翻上一页 · 点击中间放大（最上层可继续翻页） · 点击右侧翻下一页</div>
+        ${
+          hasOcr
+            ? `<div class="ocr-text-panel hidden" data-ocr-panel>
+                <div class="ocr-text-head">
+                  <span data-ocr-title>当前页 OCR 文本</span>
+                  <button type="button" class="btn btn-sm btn-ghost" data-ocr-copy>📋 一键复制</button>
+                </div>
+                <pre class="ocr-text-body" data-ocr-body>正在准备 OCR 文本...</pre>
+              </div>`
+            : ""
+        }
       </div>
     `;
 
-    const inputEl = slot.querySelector("[data-tb-input]");
-    const prevBtn = slot.querySelector("[data-tb-act='prev']");
-    const nextBtn = slot.querySelector("[data-tb-act='next']");
     const capEl = slot.querySelector("[data-tb-cap]");
+    const badgeEl = slot.querySelector("[data-tb-badge]");
     const imgEl = slot.querySelector("[data-tb-img]");
+    const prevZone = slot.querySelector("[data-zone-act='prev']");
+    const zoomZone = slot.querySelector("[data-zone-act='zoom']");
+    const nextZone = slot.querySelector("[data-zone-act='next']");
+    const ocrToggleBtn = slot.querySelector("[data-ocr-toggle]");
+    const ocrPanel = slot.querySelector("[data-ocr-panel]");
+    const ocrTitleEl = slot.querySelector("[data-ocr-title]");
+    const ocrCopyBtn = slot.querySelector("[data-ocr-copy]");
+    const ocrBodyEl = slot.querySelector("[data-ocr-body]");
 
-    const updatePage = (nextPage) => {
-      curP = Math.max(startP, Math.min(endP, Number(nextPage) || startP));
-      inputEl.value = curP;
-      prevBtn.disabled = curP <= startP;
-      nextBtn.disabled = curP >= endP;
-      const cap = `2026 CPA《会计》教材第 ${curP} 页（${chName}）`;
-      capEl.textContent = cap;
-      imgEl.src = assetUrl(`cpa_tb/p${pad3(curP)}.webp`);
-      imgEl.setAttribute("data-zoom-title", cap);
+    let curState = { src: "", caption: "", hint: "", hasPrev: false, hasNext: false, pageNum: 1 };
+
+    const refreshOcrIfVisible = async () => {
+      if (!hasOcr || !ocrPanel || ocrPanel.classList.contains("hidden")) return;
+      if (ocrTitleEl) ocrTitleEl.textContent = `第 ${curState.pageNum} 页 OCR 文本（可直接选中或一键复制）`;
+      if (ocrBodyEl) ocrBodyEl.textContent = "正在加载当前页 OCR 文本...";
+      const map = await ensureCpaAnalysisOcr();
+      const txt = map[String(curState.pageNum)] || "";
+      if (ocrBodyEl) ocrBodyEl.textContent = txt || "（当前页暂无 OCR 文本缓存）";
     };
 
-    prevBtn.addEventListener("click", () => updatePage(curP - 1));
-    nextBtn.addEventListener("click", () => updatePage(curP + 1));
-    inputEl.addEventListener("change", () => updatePage(inputEl.value));
-    updatePage(startP);
+    const renderView = () => {
+      if (isDiscrete) {
+        const item = pages[curIdx];
+        const pno = item.page || curIdx + 1;
+        const cap = item.caption || `第 ${pno} 页`;
+        const src = assetUrl(item.img);
+        curState = {
+          src,
+          caption: cap,
+          hint: `第 ${curIdx + 1} / ${pages.length} 页（p.${pno}）· 点左/右侧或按 ← → 翻页`,
+          hasPrev: curIdx > 0,
+          hasNext: curIdx < pages.length - 1,
+          pageNum: pno,
+        };
+        if (badgeEl) badgeEl.textContent = `${curIdx + 1} / ${pages.length}（p.${pno}）`;
+      } else {
+        const cap = `2026 CPA《会计》教材第 ${curP} 页（${chName}${exactTxt ? ` · 核心页 ${exactTxt}` : ""}）`;
+        const src = assetUrl(`cpa_tb/p${pad3(curP)}.webp`);
+        curState = {
+          src,
+          caption: cap,
+          hint: `第 ${curP} 页（本章 p.${minP}–${maxP}）· 点左/右侧或按 ← → 翻页`,
+          hasPrev: curP > minP,
+          hasNext: curP < maxP,
+          pageNum: curP,
+        };
+        if (badgeEl) badgeEl.textContent = `p.${curP} / ${minP}–${maxP}`;
+      }
+
+      if (capEl) capEl.textContent = curState.caption;
+      if (imgEl) {
+        imgEl.src = curState.src;
+        imgEl.setAttribute("data-zoom-title", curState.caption);
+      }
+      if (prevZone) prevZone.classList.toggle("is-disabled", !curState.hasPrev);
+      if (nextZone) nextZone.classList.toggle("is-disabled", !curState.hasNext);
+      refreshOcrIfVisible();
+    };
+
+    const goPrev = () => {
+      if (isDiscrete) {
+        if (curIdx <= 0) return false;
+        curIdx -= 1;
+      } else {
+        if (curP <= minP) return false;
+        curP -= 1;
+      }
+      renderView();
+      return true;
+    };
+
+    const goNext = () => {
+      if (isDiscrete) {
+        if (curIdx >= pages.length - 1) return false;
+        curIdx += 1;
+      } else {
+        if (curP >= maxP) return false;
+        curP += 1;
+      }
+      renderView();
+      return true;
+    };
+
+    const pagerCtx = {
+      getState: () => curState,
+      prev: goPrev,
+      next: goNext,
+    };
+
+    if (prevZone) {
+      prevZone.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (!goPrev()) showToast("已是第一页");
+      });
+    }
+    if (nextZone) {
+      nextZone.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (!goNext()) showToast("已是最后一页");
+      });
+    }
+    if (zoomZone) {
+      zoomZone.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openLightbox(curState.src, curState.caption, pagerCtx);
+      });
+    }
+
+    if (hasOcr && ocrToggleBtn && ocrPanel) {
+      ocrToggleBtn.addEventListener("click", async () => {
+        const willShow = ocrPanel.classList.contains("hidden");
+        ocrPanel.classList.toggle("hidden", !willShow);
+        ocrToggleBtn.textContent = willShow ? "📄 收起当前页 OCR 文本" : "📄 展开当前页 OCR 文本";
+        if (willShow) await refreshOcrIfVisible();
+      });
+    }
+
+    if (hasOcr && ocrCopyBtn && ocrBodyEl) {
+      ocrCopyBtn.addEventListener("click", async () => {
+        const ok = await copyTextToClipboard(ocrBodyEl.textContent || "");
+        showToast(ok ? `📋 已复制第 ${curState.pageNum} 页 OCR 文本` : "⚠️ 复制失败，请手动选中复制");
+      });
+    }
+
+    renderView();
   }
 
   document.addEventListener(
@@ -837,30 +1089,73 @@
   // Lightbox & Print Helpers
   // -------------------------------------------------------------------------
 
-  function openLightbox(src, title) {
+  function syncLightboxFromPager() {
+    if (!activeLightboxPager) return;
+    const st = activeLightboxPager.getState();
+    const img = document.getElementById("lightbox-img");
+    const ttl = document.getElementById("lightbox-title");
+    const hintEl = document.getElementById("lightbox-pager-hint");
+    const prevZ = document.getElementById("lightbox-zone-prev");
+    const nextZ = document.getElementById("lightbox-zone-next");
+    if (img) img.src = st.src;
+    if (ttl) ttl.textContent = st.caption || "原题高清大图";
+    if (hintEl) hintEl.textContent = st.hint || "";
+    if (prevZ) {
+      prevZ.classList.remove("hidden");
+      prevZ.classList.toggle("is-disabled", !st.hasPrev);
+    }
+    if (nextZ) {
+      nextZ.classList.remove("hidden");
+      nextZ.classList.toggle("is-disabled", !st.hasNext);
+    }
+  }
+
+  function openLightbox(src, title, pagerCtx = null) {
     const lb = document.getElementById("lightbox");
     const img = document.getElementById("lightbox-img");
     const ttl = document.getElementById("lightbox-title");
+    const hintEl = document.getElementById("lightbox-pager-hint");
+    const prevZ = document.getElementById("lightbox-zone-prev");
+    const nextZ = document.getElementById("lightbox-zone-next");
     if (!lb || !img) return;
-    img.src = src;
-    ttl.textContent = title || "原题高清大图";
+    activeLightboxPager = pagerCtx;
+    if (activeLightboxPager) {
+      syncLightboxFromPager();
+    } else {
+      img.src = src;
+      if (ttl) ttl.textContent = title || "原题高清大图";
+      if (hintEl) hintEl.textContent = "";
+      if (prevZ) prevZ.classList.add("hidden");
+      if (nextZ) nextZ.classList.add("hidden");
+    }
     lb.hidden = false;
   }
 
   function closeLightbox() {
     const lb = document.getElementById("lightbox");
     const img = document.getElementById("lightbox-img");
+    const prevZ = document.getElementById("lightbox-zone-prev");
+    const nextZ = document.getElementById("lightbox-zone-next");
+    const hintEl = document.getElementById("lightbox-pager-hint");
+    activeLightboxPager = null;
     if (lb) lb.hidden = true;
     if (img) img.src = "";
+    if (prevZ) prevZ.classList.add("hidden");
+    if (nextZ) nextZ.classList.add("hidden");
+    if (hintEl) hintEl.textContent = "";
   }
 
   function triggerPrintSheet(htmlContent) {
     const sheet = document.getElementById("print-sheet");
-    if (!sheet) return;
+    if (!sheet) {
+      showToast("⚠️ 打印容器未就绪，请刷新页面重试", "warn");
+      return;
+    }
+    showToast("🖨️ 已生成练习卷排版，请在打印窗口中选择「另存为 PDF」", "success");
     sheet.innerHTML = htmlContent;
     const imgs = Array.from(sheet.querySelectorAll("img"));
     if (imgs.length === 0) {
-      window.print();
+      setTimeout(() => window.print(), 60);
       return;
     }
     let done = 0;
@@ -939,7 +1234,7 @@
       else if (preset === "全部教育部全国卷（含甲/3卷）" && p.is_national) set.add(p.series);
       else if (preset !== "默认：全国卷（一二文理）" && preset !== "全部教育部全国卷（含甲/3卷）") set.add(p.series);
     }
-    return Array.from(set).sort();
+    return sortGkSeries(Array.from(set));
   }
 
   function gkCardExtrasHtml(q, uinfo, showOpenPdf) {
@@ -1009,7 +1304,7 @@
   function renderGaokao() {
     const root = document.getElementById("gk-root");
     const st = STATE.gk;
-    const allSeries = Array.from(new Set(DATA.gkData.papers.map((p) => p.series))).sort();
+    const allSeries = sortGkSeries(Array.from(new Set(DATA.gkData.papers.map((p) => p.series))));
     if (!st.dash.series.length) {
       st.dash.series = getGkDefaultSeriesForPreset(st.dash.preset);
     }
@@ -1622,15 +1917,20 @@
     const tmaps = buildGkTaxonomyMaps(false);
     const dfBase = enrichGkQuestions(tmaps, false);
 
-    const l2Candidates = p.l1 === "ALL" ? tax.l2_units : tax.l2_units.filter((u) => u.l1_id === p.l1);
+    const l2Candidates = (p.l1 === "ALL" ? tax.l2_units : tax.l2_units.filter((u) => u.l1_id === p.l1))
+      .slice()
+      .sort((a, b) => compareNaturalId(a.id, b.id));
     if (p.l2 !== "ALL" && !l2Candidates.some((u) => u.id === p.l2)) {
       p.l2 = "ALL";
       p.l3 = "ALL";
     }
-    const l3Candidates =
+    const l3Candidates = (
       p.l2 === "ALL"
         ? l2Candidates.flatMap((u) => u.l3_topics)
-        : (tmaps.l2[p.l2] ? tmaps.l2[p.l2].l3_topics : []);
+        : (tmaps.l2[p.l2] ? tmaps.l2[p.l2].l3_topics : [])
+    )
+      .slice()
+      .sort((a, b) => compareNaturalId(a.id, b.id));
     if (p.l3 !== "ALL" && !l3Candidates.some((t) => t.id === p.l3)) {
       p.l3 = "ALL";
     }
@@ -1812,7 +2112,11 @@
 
     if (p.mode === "coach") {
       const maxAllow = Math.min(50, totalCnt);
-      if (p.expCount > maxAllow) p.expCount = maxAllow;
+      if (p._lastExpTot !== totalCnt) {
+        p.expCount = Math.min(15, totalCnt);
+        p._lastExpTot = totalCnt;
+      }
+      p.expCount = Math.max(1, Math.min(Number(p.expCount) || Math.min(15, totalCnt), maxAllow));
       html += `
         <div class="coach-export-box">
           <div class="field-group" style="max-width:110px;">
@@ -2054,7 +2358,18 @@
     const expNEl = document.getElementById("gk-exp-n");
     const expTEl = document.getElementById("gk-exp-title");
     const expREl = document.getElementById("gk-exp-rand");
-    if (expNEl) expNEl.addEventListener("change", () => (p.expCount = Math.max(1, Number(expNEl.value) || 1)));
+    if (expNEl) {
+      const syncGkExpN = () => {
+        const maxAllow = Math.min(50, Math.max(1, filtered.length));
+        const val = Math.max(1, Math.min(Number(expNEl.value) || Math.min(15, maxAllow), maxAllow));
+        p.expCount = val;
+      };
+      expNEl.addEventListener("input", syncGkExpN);
+      expNEl.addEventListener("change", () => {
+        syncGkExpN();
+        expNEl.value = String(p.expCount);
+      });
+    }
     if (expTEl) expTEl.addEventListener("input", () => (p.expTitle = expTEl.value));
     if (expREl) expREl.addEventListener("change", () => (p.expRandom = expREl.checked));
 
@@ -2062,8 +2377,15 @@
     if (expBtn) {
       expBtn.addEventListener("click", () => {
         let pool = filtered.slice();
+        if (!pool.length) {
+          showToast("⚠️ 当前没有可导出的题目", "warn");
+          return;
+        }
         if (p.expRandom) pool = shuffleWithSeed(pool, Math.floor(Math.random() * 99999) + 1);
-        const picked = pool.slice(0, Math.min(p.expCount || 15, pool.length));
+        const rawN = expNEl ? Number(expNEl.value) : p.expCount;
+        const limitN = Math.max(1, Math.min(rawN || Math.min(15, pool.length), Math.min(50, pool.length)));
+        p.expCount = limitN;
+        const picked = pool.slice(0, limitN);
         const title = (p.expTitle || defaultExpTitle).trim();
         const itemsHtml = picked
           .map((q, idx) => {
@@ -2218,7 +2540,9 @@
   }
 
   function buildKpSelectOptionsHtml(selectedId) {
-    const allKps = Object.values((DATA.cpaTree && DATA.cpaTree.kps_by_id) || {});
+    const allKps = Object.values((DATA.cpaTree && DATA.cpaTree.kps_by_id) || {})
+      .slice()
+      .sort((a, b) => compareNaturalId(a.kp_id, b.kp_id));
     return allKps
       .map((k) => `<option value="${esc(k.kp_id)}" ${k.kp_id === selectedId ? "selected" : ""}>${esc(formatKpOptionLabel(k))}</option>`)
       .join("");
@@ -2295,7 +2619,7 @@
 
     const anFoldHtml = anImgs.length
       ? `
-        <details class="inner-fold" data-page-browser data-pages="${esc(JSON.stringify(anPageItems))}">
+        <details class="inner-fold" data-page-browser data-ocr-source="cpa_an" data-pages="${esc(JSON.stringify(anPageItems))}">
           <summary>📖 查看《真题详解》原页（${esc(anRange)}）</summary>
           <div class="inner-fold-body">
             <div class="tb-browser-slot"><div class="q-meta">展开后可按页码翻看《真题详解》原页...</div></div>
@@ -2304,7 +2628,7 @@
       : `<div class="inner-fold"><summary>📖 暂无《真题详解》页码</summary></div>`;
 
     const tbFoldHtml = `
-      <details class="inner-fold" data-tb-browser data-kp-tb-details="${esc(q.question_id)}" data-tb-start="${tbStartUse}" data-tb-end="${tbEndUse}" data-tb-name="${esc(u.name || "")}">
+      <details class="inner-fold" data-tb-browser data-kp-tb-details="${esc(q.question_id)}" data-tb-start="${tbStartUse}" data-tb-end="${tbEndUse}" data-tb-ch-start="${startP}" data-tb-ch-end="${endP}" data-tb-exact="${esc(tbRangeTxt)}" data-tb-name="${esc(u.name || "")}">
         <summary data-kp-tb-summary="${esc(q.question_id)}">📕 查看 2026 教材（${esc(tbRangeTxt)}）</summary>
         <div class="inner-fold-body">
           <div data-kp-excerpts="${esc(q.question_id)}" style="margin-bottom:8px;">
@@ -2328,16 +2652,7 @@
       </details>
     `;
 
-    const savedNote = USER_DATA.questionNotes[q.question_id] || "";
-    const noteBoxHtml = `
-      <div class="cpa-note-box" style="margin-top:8px;padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-          <strong style="font-size:12.5px;">✏️ 个人感悟与错因笔记（本地保存）</strong>
-          <button type="button" class="btn btn-sm btn-ghost" data-save-qnote="${esc(q.question_id)}">💾 保存笔记</button>
-        </div>
-        <textarea class="gb-textarea" rows="2" data-qnote-input="${esc(q.question_id)}" placeholder="记录本题易错分录、口径陷阱或个人感悟...">${esc(savedNote)}</textarea>
-      </div>
-    `;
+    const noteBoxHtml = buildNoteBoxHtml(q.question_id, "记录本题易错分录、口径陷阱或个人感悟...");
 
     let overrideHtml = "";
     if (viewMode === "coach" && DATA.cpaTree && DATA.cpaTree.kps_by_id) {
@@ -2864,15 +3179,20 @@
     const objOnly = DATA.cpaData.questions.filter((q) => !q.is_sub_question);
     const dfParent = enrichCpaList(objOnly.concat(parentSubj), tmaps);
 
-    const l2Cands = p.l1 === "ALL" ? tax.l2_units : tax.l2_units.filter((u) => u.l1_id === p.l1);
+    const l2Cands = (p.l1 === "ALL" ? tax.l2_units : tax.l2_units.filter((u) => u.l1_id === p.l1))
+      .slice()
+      .sort((a, b) => compareNaturalId(a.id, b.id));
     if (p.l2 !== "ALL" && !l2Cands.some((u) => u.id === p.l2)) {
       p.l2 = "ALL";
       p.l3 = "ALL";
     }
-    const l3Cands =
+    const l3Cands = (
       p.l2 === "ALL"
         ? l2Cands.flatMap((u) => u.l3_topics)
-        : (tmaps.l2[p.l2] ? tmaps.l2[p.l2].l3_topics : []);
+        : (tmaps.l2[p.l2] ? tmaps.l2[p.l2].l3_topics : [])
+    )
+      .slice()
+      .sort((a, b) => compareNaturalId(a.id, b.id));
     if (p.l3 !== "ALL" && !l3Cands.some((t) => t.id === p.l3)) p.l3 = "ALL";
 
     const dfSrc = p.gran === "sub" ? dfSub : dfParent;
@@ -3008,7 +3328,11 @@
 
     if (p.mode === "coach") {
       const maxExp = Math.min(40, tot);
-      if (p.expCount > maxExp) p.expCount = maxExp;
+      if (p._lastExpTot !== tot) {
+        p.expCount = Math.min(15, tot);
+        p._lastExpTot = tot;
+      }
+      p.expCount = Math.max(1, Math.min(Number(p.expCount) || Math.min(15, tot), maxExp));
       html += `
         <div class="coach-export-box">
           <div class="field-group" style="max-width:110px;">
@@ -3177,7 +3501,18 @@
     const expT = document.getElementById("cpa-exp-title");
     const expR = document.getElementById("cpa-exp-rand");
     const expA = document.getElementById("cpa-exp-ans");
-    if (expN) expN.addEventListener("change", () => (p.expCount = Math.max(1, Number(expN.value) || 1)));
+    if (expN) {
+      const syncCpaExpN = () => {
+        const maxExp = Math.min(40, Math.max(1, filtered.length));
+        const val = Math.max(1, Math.min(Number(expN.value) || Math.min(15, maxExp), maxExp));
+        p.expCount = val;
+      };
+      expN.addEventListener("input", syncCpaExpN);
+      expN.addEventListener("change", () => {
+        syncCpaExpN();
+        expN.value = String(p.expCount);
+      });
+    }
     if (expT) expT.addEventListener("input", () => (p.expTitle = expT.value));
     if (expR) expR.addEventListener("change", () => (p.expRandom = expR.checked));
     if (expA) expA.addEventListener("change", () => (p.expAns = expA.checked));
@@ -3186,8 +3521,15 @@
     if (expBtn) {
       expBtn.addEventListener("click", () => {
         let pool = filtered.slice();
+        if (!pool.length) {
+          showToast("⚠️ 当前没有可导出的 CPA 题目", "warn");
+          return;
+        }
         if (p.expRandom) pool = shuffleWithSeed(pool, Math.floor(Math.random() * 99999) + 1);
-        const picked = pool.slice(0, Math.min(p.expCount || 15, pool.length));
+        const rawN = expN ? Number(expN.value) : p.expCount;
+        const limitN = Math.max(1, Math.min(rawN || Math.min(15, pool.length), Math.min(40, pool.length)));
+        p.expCount = limitN;
+        const picked = pool.slice(0, limitN);
         const title = (p.expTitle || defaultExpTitle).trim();
 
         const qsHtml = picked
@@ -3235,27 +3577,60 @@
     const qLookup = {};
     for (const q of dfCpa) qLookup[q.question_id] = q;
 
-    const l2Cands = tb.l1 === "ALL" ? tax.l2_units : tax.l2_units.filter((u) => u.l1_id === tb.l1);
+    const l2Cands = (tb.l1 === "ALL" ? tax.l2_units : tax.l2_units.filter((u) => u.l1_id === tb.l1))
+      .slice()
+      .sort((a, b) => compareNaturalId(a.id, b.id));
     if (tb.l2 !== "ALL" && !l2Cands.some((u) => u.id === tb.l2)) {
       tb.l2 = "ALL";
       tb.l3 = "ALL";
     }
-    const l3Cands =
+    const l3Cands = (
       tb.l2 === "ALL"
         ? l2Cands.flatMap((u) => u.l3_topics)
-        : (tmaps.l2[tb.l2] ? tmaps.l2[tb.l2].l3_topics : []);
+        : (tmaps.l2[tb.l2] ? tmaps.l2[tb.l2].l3_topics : [])
+    )
+      .slice()
+      .sort((a, b) => compareNaturalId(a.id, b.id));
     if (tb.l3 !== "ALL" && !l3Cands.some((t) => t.id === tb.l3)) tb.l3 = "ALL";
 
-    let tmp = exs.filter((ex) => {
-      if (tb.l1 !== "ALL" && ex.l1_id !== tb.l1) return false;
-      if (tb.l2 !== "ALL" && ex.l2_id !== tb.l2) return false;
-      if (tb.l3 !== "ALL" && ex.l3_id !== tb.l3) return false;
-      return true;
-    });
+    let tmp = exs
+      .filter((ex) => {
+        if (tb.l1 !== "ALL" && ex.l1_id !== tb.l1) return false;
+        if (tb.l2 !== "ALL" && ex.l2_id !== tb.l2) return false;
+        if (tb.l3 !== "ALL" && ex.l3_id !== tb.l3) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        const ca = parseChapterNum(a.chapter_id || a.l2_id, a.chapter_name);
+        const cb = parseChapterNum(b.chapter_id || b.l2_id, b.chapter_name);
+        if (ca !== cb) return ca - cb;
+        return Number(a.ex_no || 0) - Number(b.ex_no || 0);
+      });
 
-    const secOpts = Array.from(new Set(tmp.map((ex) => ex.section).filter(Boolean))).sort();
-    if (tb.sec !== "ALL" && !secOpts.includes(tb.sec)) tb.sec = "ALL";
-    if (tb.sec !== "ALL") tmp = tmp.filter((ex) => ex.section === tb.sec);
+    const secMap = new Map();
+    for (const ex of tmp) {
+      const secKey = ex.section_id || ex.section;
+      if (!secKey) continue;
+      if (!secMap.has(secKey)) {
+        const title = ex.section_title || ex.section || secKey;
+        const label = tb.l2 === "ALL" ? `${ex.chapter_id || ex.l2_id} · ${title}` : title;
+        secMap.set(secKey, {
+          key: secKey,
+          label,
+          chNum: parseChapterNum(ex.chapter_id || ex.l2_id, ex.chapter_name),
+          secNum: parseSectionOrder(ex.section_id, ex.section_title || ex.section),
+          firstPage: (ex.textbook_pages && ex.textbook_pages[0]) || 9999,
+        });
+      }
+    }
+    const secOpts = Array.from(secMap.values()).sort((a, b) => {
+      if (a.chNum !== b.chNum) return a.chNum - b.chNum;
+      if (a.secNum !== b.secNum) return a.secNum - b.secNum;
+      if (a.firstPage !== b.firstPage) return a.firstPage - b.firstPage;
+      return compareNaturalId(a.label, b.label);
+    });
+    if (tb.sec !== "ALL" && !secOpts.some((s) => s.key === tb.sec)) tb.sec = "ALL";
+    if (tb.sec !== "ALL") tmp = tmp.filter((ex) => (ex.section_id || ex.section) === tb.sec);
 
     if (tb.kw.trim()) {
       const k = tb.kw.trim().toLowerCase();
@@ -3312,21 +3687,14 @@
               <span class="field-label">按教材小节筛选</span>
               <select id="cpa-tb-sec">
                 <option value="ALL">全部小节</option>
-                ${secOpts.map((s) => `<option value="${esc(s)}" ${tb.sec === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
+                ${secOpts.map((s) => `<option value="${esc(s.key)}" ${tb.sec === s.key ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
               </select>
             </div>
           </div>
           <div class="filter-grid">
-            <div class="field-group" style="grid-column: span 2;">
+            <div class="field-group" style="grid-column: 1 / -1;">
               <span class="field-label">🔎 关键词检索（支持题号如 例17-20、科目名、业务关键词）</span>
               <input type="text" id="cpa-tb-kw" value="${esc(tb.kw)}" placeholder="输入关键词后按回车或点击筛选..." />
-            </div>
-            <div class="field-group" style="grid-column: span 2;">
-              <span class="field-label">例题训练模式</span>
-              <div class="chip-group">
-                <button type="button" class="chip ${tb.mode === "stu" ? "active" : ""}" data-cpa-tbmode="stu">🧑‍🎓 例题自测（先看题干/截图再对照答案）</button>
-                <button type="button" class="chip ${tb.mode === "read" ? "active" : ""}" data-cpa-tbmode="read">📖 教材对照精读</button>
-              </div>
             </div>
           </div>
         </div>
@@ -3354,6 +3722,9 @@
         <div class="toolbar-left" data-pager="cpa-tb">
           ${buildPagerHtml(tb.page, pgTot, exTot, "道教材例题", "每道均可标记「已掌握 / 待二刷 / 卡壳」")}
         </div>
+        <div class="toolbar-right">
+          <button type="button" class="btn btn-sm" id="cpa-tb-toggle-all">${tb.expandAll ? "📁 收起本页全部例题" : "📂 展开本页全部例题"}</button>
+        </div>
       </div>
     `;
 
@@ -3365,7 +3736,7 @@
         const pSpan = pgs.length ? `p.${pgs[0]}–${pgs[pgs.length - 1]}` : "";
         const hdr = `${ex.title} ｜ ${ex.chapter_id} ${ex.chapter_name}（${pSpan}）｜ ${ex.section} ｜ [${l3Name}]`;
         const relIds = ex.related_question_ids || [];
-        const autoOpen = tb.mode === "read" && exTot <= 5;
+        const autoOpen = Boolean(tb.expandAll);
         const lazyExImg = JSON.stringify([{ img: ex.img, caption: `${ex.title}（${ex.chapter_id} · ${pSpan}）` }]);
 
         const relHtml =
@@ -3403,6 +3774,7 @@
               </div>
             </details>
             ${buildStatusButtonsHtml(ex.example_id, PROGRESS.cpaEx)}
+            ${buildNoteBoxHtml(ex.example_id, "记录本例题的分录关键、计算陷阱或与真题对照感悟...")}
           </div>
         `;
       })
@@ -3428,6 +3800,7 @@
       tb.l2 = "ALL";
       tb.l3 = "ALL";
       tb.sec = "ALL";
+      tb.expandAll = false;
       tb.page = 1;
       rerender();
     });
@@ -3435,17 +3808,20 @@
       tb.l2 = el.value;
       tb.l3 = "ALL";
       tb.sec = "ALL";
+      tb.expandAll = false;
       tb.page = 1;
       rerender();
     });
     bindVal("cpa-tb-l3", (el) => {
       tb.l3 = el.value;
       tb.sec = "ALL";
+      tb.expandAll = false;
       tb.page = 1;
       rerender();
     });
     bindVal("cpa-tb-sec", (el) => {
       tb.sec = el.value;
+      tb.expandAll = false;
       tb.page = 1;
       rerender();
     });
@@ -3455,27 +3831,37 @@
       kwEl.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
           tb.kw = kwEl.value;
+          tb.expandAll = false;
           tb.page = 1;
           rerender();
         }
       });
       kwEl.addEventListener("change", () => {
         tb.kw = kwEl.value;
+        tb.expandAll = false;
         tb.page = 1;
         rerender();
       });
     }
 
-    document.querySelectorAll("[data-cpa-tbmode]").forEach((b) =>
-      b.addEventListener("click", () => {
-        tb.mode = b.getAttribute("data-cpa-tbmode");
-        rerender();
-      })
-    );
+    const toggleAllBtn = document.getElementById("cpa-tb-toggle-all");
+    if (toggleAllBtn) {
+      toggleAllBtn.addEventListener("click", () => {
+        tb.expandAll = !tb.expandAll;
+        toggleAllBtn.textContent = tb.expandAll ? "📁 收起本页全部例题" : "📂 展开本页全部例题";
+        document
+          .querySelectorAll("#cpa-tab-body [data-cpa-exid] > details.inner-fold[data-lazy-gallery]")
+          .forEach((det) => {
+            det.open = tb.expandAll;
+            if (tb.expandAll) hydrateScanGallery(det);
+          });
+      });
+    }
 
     document.querySelectorAll("[data-role='status-filter-chips'] [data-status-code]").forEach((b) =>
       b.addEventListener("click", () => {
         tb.statusFilter = b.getAttribute("data-status-code");
+        tb.expandAll = false;
         tb.page = 1;
         rerender();
       })
@@ -3483,8 +3869,14 @@
     document.querySelectorAll("[data-pager='cpa-tb'] [data-page-act]").forEach((b) =>
       b.addEventListener("click", () => {
         const act = b.getAttribute("data-page-act");
-        if (act === "prev" && tb.page > 1) tb.page--;
-        if (act === "next" && tb.page < pgTot) tb.page++;
+        if (act === "prev" && tb.page > 1) {
+          tb.page--;
+          tb.expandAll = false;
+        }
+        if (act === "next" && tb.page < pgTot) {
+          tb.page++;
+          tb.expandAll = false;
+        }
         rerender();
       })
     );
@@ -3704,10 +4096,13 @@
     if (!st.noteScope) st.noteScope = "fullbook";
     if (!st.noteEdition) st.noteEdition = "coach";
 
-    const chOpts = (DATA.cpaTax && DATA.cpaTax.l2_units ? DATA.cpaTax.l2_units : []).map((u) => ({
-      id: u.id,
-      label: `${u.id} ${u.name}`,
-    }));
+    const chOpts = (DATA.cpaTax && DATA.cpaTax.l2_units ? DATA.cpaTax.l2_units : [])
+      .slice()
+      .sort((a, b) => compareNaturalId(a.id, b.id))
+      .map((u) => ({
+        id: u.id,
+        label: `${u.id} ${u.name}`,
+      }));
 
     const noteKey = `${st.noteScope}_${st.noteEdition}`;
     let baseEntry = null;
@@ -4021,7 +4416,7 @@
 
     const p = STATE.cpa.prac;
     STATE.cpa.tab = "prac";
-    p.gran = "fine";
+    p.gran = "sub";
     p.l1 = targetQ.l1_id || "ALL";
     p.l2 = targetQ.l2_id || "ALL";
     p.l3 = targetQ.l3_id || "ALL";
@@ -4163,12 +4558,16 @@
       const saveNoteBtn = e.target.closest("[data-save-qnote]");
       if (saveNoteBtn) {
         const qid = saveNoteBtn.getAttribute("data-save-qnote");
-        const ta = document.querySelector(`[data-qnote-input="${CSS.escape(qid)}"]`);
+        const box = saveNoteBtn.closest(".cpa-note-box");
+        const ta = (box && box.querySelector(`[data-qnote-input="${CSS.escape(qid)}"]`)) || document.querySelector(`[data-qnote-input="${CSS.escape(qid)}"]`);
         if (ta) {
           USER_DATA.questionNotes[qid] = ta.value;
+          document.querySelectorAll(`[data-qnote-input="${CSS.escape(qid)}"]`).forEach((el) => {
+            if (el !== ta) el.value = ta.value;
+          });
           saveStorageMap(STORAGE_KEYS.notes, USER_DATA.questionNotes);
           syncUnifiedLocalData();
-          showToast("💾 题目笔记已保存");
+          showToast("💾 题目笔记已保存", "success");
         }
         return;
       }
@@ -4279,9 +4678,19 @@
           sumEl.textContent = pages.length ? `📕 查看 2026 教材（p.${pages.join(", p.")}）` : "📕 查看 2026 教材对应章节";
         }
         const tbDet = document.querySelector(`[data-kp-tb-details="${CSS.escape(qid)}"]`);
-        if (tbDet && pages.length) {
-          tbDet.setAttribute("data-tb-start", String(pages[0]));
-          tbDet.setAttribute("data-tb-end", String(pages[pages.length - 1]));
+        if (tbDet) {
+          const chId = kp.chapter_id || q.l2_id;
+          const chUnit = (DATA.cpaTax && DATA.cpaTax.l2_units || []).find((u) => u.id === chId) || {};
+          const chStart = (kp.chapter_pages && kp.chapter_pages[0]) || chUnit.textbook_start_page || 1;
+          const chEnd = (kp.chapter_pages && kp.chapter_pages[kp.chapter_pages.length - 1]) || chUnit.textbook_end_page || chStart;
+          const startUse = pages.length ? pages[0] : chStart;
+          const endUse = pages.length ? pages[pages.length - 1] : chEnd;
+          tbDet.setAttribute("data-tb-start", String(startUse));
+          tbDet.setAttribute("data-tb-end", String(endUse));
+          tbDet.setAttribute("data-tb-ch-start", String(chStart));
+          tbDet.setAttribute("data-tb-ch-end", String(chEnd));
+          tbDet.setAttribute("data-tb-exact", pages.length ? `p.${pages.join(", p.")}` : `p.${chStart}–${chEnd}`);
+          if (chUnit.name) tbDet.setAttribute("data-tb-name", chUnit.name);
           tbDet.dataset.loaded = "0";
           if (tbDet.open) hydratePageBrowser(tbDet);
         }
@@ -4334,12 +4743,47 @@
 
     const lbClose = document.getElementById("lightbox-close");
     const lbBack = document.querySelector(".lightbox-backdrop");
+    const lbPrevZ = document.getElementById("lightbox-zone-prev");
+    const lbNextZ = document.getElementById("lightbox-zone-next");
     if (lbClose) lbClose.addEventListener("click", closeLightbox);
     if (lbBack) lbBack.addEventListener("click", closeLightbox);
+    if (lbPrevZ) {
+      lbPrevZ.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (!activeLightboxPager) return;
+        if (activeLightboxPager.prev()) syncLightboxFromPager();
+        else showToast("已是第一页");
+      });
+    }
+    if (lbNextZ) {
+      lbNextZ.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        if (!activeLightboxPager) return;
+        if (activeLightboxPager.next()) syncLightboxFromPager();
+        else showToast("已是最后一页");
+      });
+    }
     document.addEventListener("keydown", (e) => {
+      const lb = document.getElementById("lightbox");
+      const lbOpen = lb && !lb.hidden;
       if (e.key === "Escape") {
-        closeLightbox();
+        if (lbOpen) {
+          closeLightbox();
+          return;
+        }
         document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
+        return;
+      }
+      if (lbOpen && activeLightboxPager) {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          if (activeLightboxPager.prev()) syncLightboxFromPager();
+          else showToast("已是第一页");
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          if (activeLightboxPager.next()) syncLightboxFromPager();
+          else showToast("已是最后一页");
+        }
       }
     });
 
