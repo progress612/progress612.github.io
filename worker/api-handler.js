@@ -16,7 +16,7 @@ function corsHeaders(request) {
   const origin = request.headers.get("Origin") || "";
   const headers = {
     "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-GB-Client-Id",
     "Access-Control-Max-Age": "86400",
     Vary: "Origin",
   };
@@ -116,6 +116,17 @@ async function createSession(env, userId) {
     .bind(tokenHash, userId, expiresAt)
     .run();
   return token;
+}
+
+function getLikerKey(request, authUser) {
+  if (authUser && authUser.id) {
+    return `u:${authUser.id}`;
+  }
+  const cid = String(request.headers.get("X-GB-Client-Id") || "").trim();
+  if (/^[a-zA-Z0-9_-]{8,64}$/.test(cid)) {
+    return `g:${cid}`;
+  }
+  return "";
 }
 
 async function parseJsonBody(request) {
@@ -231,13 +242,85 @@ export async function handleApiRequest(request, env) {
     }
 
     if (pathname === "/api/messages" && request.method === "GET") {
+      let authUser = null;
+      try {
+        authUser = await getAuthUser(request, env);
+      } catch {
+        authUser = null;
+      }
+      const likerKey = getLikerKey(request, authUser);
+
       const { results } = await env.DB.prepare(
         `SELECT id, user_id, author_name, category, content, is_pinned, created_at
          FROM messages
          ORDER BY is_pinned DESC, id DESC
          LIMIT 100`
       ).all();
-      return jsonResponse(request, { messages: results || [] });
+      const messages = results || [];
+      if (!messages.length) {
+        return jsonResponse(request, { messages: [] });
+      }
+
+      const msgIds = messages.map((m) => Number(m.id)).filter((n) => Number.isFinite(n));
+      const placeholders = msgIds.map(() => "?").join(",");
+      const repliesRes = await env.DB.prepare(
+        `SELECT id, message_id, user_id, author_name, reply_to_author, content, created_at
+         FROM message_replies
+         WHERE message_id IN (${placeholders})
+         ORDER BY id ASC`
+      )
+        .bind(...msgIds)
+        .all();
+
+      const likeCountsRes = await env.DB.prepare(
+        `SELECT target_type, target_id, COUNT(*) AS cnt
+         FROM message_likes
+         GROUP BY target_type, target_id`
+      ).all();
+
+      const likeCountMap = new Map();
+      for (const row of likeCountsRes.results || []) {
+        likeCountMap.set(`${row.target_type}:${row.target_id}`, Number(row.cnt || 0));
+      }
+
+      const likedSet = new Set();
+      if (likerKey) {
+        const myLikesRes = await env.DB.prepare(
+          `SELECT target_type, target_id FROM message_likes WHERE liker_key = ?`
+        )
+          .bind(likerKey)
+          .all();
+        for (const row of myLikesRes.results || []) {
+          likedSet.add(`${row.target_type}:${row.target_id}`);
+        }
+      }
+
+      const repliesByMsg = new Map();
+      for (const r of repliesRes.results || []) {
+        const rKey = `reply:${r.id}`;
+        const replyObj = {
+          ...r,
+          like_count: likeCountMap.get(rKey) || 0,
+          liked_by_me: likedSet.has(rKey),
+        };
+        const mid = Number(r.message_id);
+        if (!repliesByMsg.has(mid)) repliesByMsg.set(mid, []);
+        repliesByMsg.get(mid).push(replyObj);
+      }
+
+      const enriched = messages.map((m) => {
+        const mKey = `message:${m.id}`;
+        const replies = repliesByMsg.get(Number(m.id)) || [];
+        return {
+          ...m,
+          like_count: likeCountMap.get(mKey) || 0,
+          liked_by_me: likedSet.has(mKey),
+          reply_count: replies.length,
+          replies,
+        };
+      });
+
+      return jsonResponse(request, { messages: enriched });
     }
 
     if (pathname === "/api/messages" && request.method === "POST") {
@@ -268,7 +351,19 @@ export async function handleApiRequest(request, env) {
       )
         .bind(res.meta?.last_row_id)
         .first();
-      return jsonResponse(request, { message: created }, 201);
+      return jsonResponse(
+        request,
+        {
+          message: {
+            ...created,
+            like_count: 0,
+            liked_by_me: false,
+            reply_count: 0,
+            replies: [],
+          },
+        },
+        201
+      );
     }
 
     const delMatch = pathname.match(/^\/api\/messages\/(\d+)$/);
@@ -289,11 +384,153 @@ export async function handleApiRequest(request, env) {
       if (msg.is_pinned) {
         return jsonResponse(request, { error: "置顶寄语不可删除" }, 403);
       }
-      if (msg.user_id !== user.id) {
+      if (msg.user_id !== user.id && user.role !== "admin") {
         return jsonResponse(request, { error: "只能删除自己发表的留言" }, 403);
       }
+      await env.DB.prepare(
+        `DELETE FROM message_likes
+         WHERE target_type = 'reply'
+           AND target_id IN (SELECT id FROM message_replies WHERE message_id = ?)`
+      )
+        .bind(msgId)
+        .run();
+      await env.DB.prepare(`DELETE FROM message_replies WHERE message_id = ?`)
+        .bind(msgId)
+        .run();
+      await env.DB.prepare(
+        `DELETE FROM message_likes WHERE target_type = 'message' AND target_id = ?`
+      )
+        .bind(msgId)
+        .run();
       await env.DB.prepare(`DELETE FROM messages WHERE id = ?`).bind(msgId).run();
       return jsonResponse(request, { ok: true });
+    }
+
+    const replyPostMatch = pathname.match(/^\/api\/messages\/(\d+)\/replies$/);
+    if (replyPostMatch && request.method === "POST") {
+      const user = await getAuthUser(request, env);
+      if (!user) {
+        return jsonResponse(request, { error: "请先注册或登录后再回复" }, 401);
+      }
+      const msgId = Number(replyPostMatch[1]);
+      const msg = await env.DB.prepare(`SELECT id FROM messages WHERE id = ?`)
+        .bind(msgId)
+        .first();
+      if (!msg) {
+        return jsonResponse(request, { error: "原留言不存在" }, 404);
+      }
+
+      const body = await parseJsonBody(request);
+      const content = String(body?.content || "").trim();
+      if (content.length < 1 || content.length > 300) {
+        return jsonResponse(request, { error: "回复内容需为 1～300 个字符" }, 400);
+      }
+      let replyTo = String(body?.reply_to_author || "")
+        .replace(/[\r\n\t<>]/g, "")
+        .trim()
+        .slice(0, 30);
+      if (!replyTo) replyTo = null;
+
+      const res = await env.DB.prepare(
+        `INSERT INTO message_replies (message_id, user_id, author_name, reply_to_author, content, created_at)
+         VALUES (?, ?, ?, ?, ?, datetime('now', '+8 hours'))`
+      )
+        .bind(msgId, user.id, user.username, replyTo, content)
+        .run();
+
+      const created = await env.DB.prepare(
+        `SELECT id, message_id, user_id, author_name, reply_to_author, content, created_at
+         FROM message_replies WHERE id = ?`
+      )
+        .bind(res.meta?.last_row_id)
+        .first();
+      return jsonResponse(
+        request,
+        { reply: { ...created, like_count: 0, liked_by_me: false } },
+        201
+      );
+    }
+
+    const replyDelMatch = pathname.match(/^\/api\/replies\/(\d+)$/);
+    if (replyDelMatch && request.method === "DELETE") {
+      const user = await getAuthUser(request, env);
+      if (!user) {
+        return jsonResponse(request, { error: "请先登录" }, 401);
+      }
+      const replyId = Number(replyDelMatch[1]);
+      const reply = await env.DB.prepare(
+        `SELECT id, user_id FROM message_replies WHERE id = ?`
+      )
+        .bind(replyId)
+        .first();
+      if (!reply) {
+        return jsonResponse(request, { error: "回复不存在" }, 404);
+      }
+      if (reply.user_id !== user.id && user.role !== "admin") {
+        return jsonResponse(request, { error: "只能删除自己发表的回复" }, 403);
+      }
+      await env.DB.prepare(
+        `DELETE FROM message_likes WHERE target_type = 'reply' AND target_id = ?`
+      )
+        .bind(replyId)
+        .run();
+      await env.DB.prepare(`DELETE FROM message_replies WHERE id = ?`).bind(replyId).run();
+      return jsonResponse(request, { ok: true });
+    }
+
+    const likeMatch = pathname.match(/^\/api\/(messages|replies)\/(\d+)\/like$/);
+    if (likeMatch && request.method === "POST") {
+      let authUser = null;
+      try {
+        authUser = await getAuthUser(request, env);
+      } catch {
+        authUser = null;
+      }
+      const likerKey = getLikerKey(request, authUser);
+      if (!likerKey) {
+        return jsonResponse(request, { error: "缺少客户端标识，请刷新页面重试" }, 400);
+      }
+      const targetType = likeMatch[1] === "replies" ? "reply" : "message";
+      const targetId = Number(likeMatch[2]);
+
+      const table = targetType === "reply" ? "message_replies" : "messages";
+      const targetRow = await env.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`)
+        .bind(targetId)
+        .first();
+      if (!targetRow) {
+        return jsonResponse(request, { error: "目标不存在" }, 404);
+      }
+
+      const existing = await env.DB.prepare(
+        `SELECT id FROM message_likes WHERE target_type = ? AND target_id = ? AND liker_key = ? LIMIT 1`
+      )
+        .bind(targetType, targetId, likerKey)
+        .first();
+
+      let liked = false;
+      if (existing) {
+        await env.DB.prepare(`DELETE FROM message_likes WHERE id = ?`)
+          .bind(existing.id)
+          .run();
+        liked = false;
+      } else {
+        await env.DB.prepare(
+          `INSERT OR IGNORE INTO message_likes (target_type, target_id, liker_key) VALUES (?, ?, ?)`
+        )
+          .bind(targetType, targetId, likerKey)
+          .run();
+        liked = true;
+      }
+
+      const cntRow = await env.DB.prepare(
+        `SELECT COUNT(*) AS cnt FROM message_likes WHERE target_type = ? AND target_id = ?`
+      )
+        .bind(targetType, targetId)
+        .first();
+      return jsonResponse(request, {
+        liked,
+        like_count: Number(cntRow?.cnt || 0),
+      });
     }
 
     return jsonResponse(request, { error: "Not found" }, 404);

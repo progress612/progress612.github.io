@@ -15,8 +15,19 @@
     notes: "gtedu_question_notes_v1",
     kpOverrides: "gtedu_cpa_kp_overrides_v1",
     cpaNotesCustom: "gtedu_cpa_notes_custom_v1",
+    questionMeta: "gtedu_question_meta_v1",
+    cpaHintLog: "gtedu_cpa_hint_log_v1",
+    cpaClozeSelf: "gtedu_cpa_cloze_self_v1",
+    backupMeta: "gtedu_backup_meta_v1",
     unified: "gtedu_user_data_v2",
   };
+
+  const ERROR_LAYER_META = [
+    { key: "点·概念口径", short: "点·概念口径", desc: "概念定义、计量属性、准则适用边界模糊" },
+    { key: "线·套路分录", short: "线·套路分录", desc: "常规分录方向、科目对应或公式口径写错" },
+    { key: "面·题眼识别", short: "面·题眼识别", desc: "未能从题干复杂条件中识别关键触发器/跨章信号" },
+    { key: "态·时间审题", short: "态·时间审题", desc: "审题漏条件、时间节点错位、心态急躁或计算粗疏" },
+  ];
 
   const SORT_OPTIONS = [
     "时间：最新优先",
@@ -71,6 +82,7 @@
     cpaTree: null,
     cpaExamMap: null,
     cpaNotes: null,
+    cpaPlaybooks: null,
     cpaAnOcr: null,
   };
 
@@ -89,6 +101,10 @@
     questionNotes: loadStorageMap(STORAGE_KEYS.notes),
     cpaKpOverrides: loadStorageMap(STORAGE_KEYS.kpOverrides),
     cpaNotesCustom: loadStorageMap(STORAGE_KEYS.cpaNotesCustom),
+    questionMeta: loadStorageMap(STORAGE_KEYS.questionMeta),
+    cpaHintLog: loadStorageMap(STORAGE_KEYS.cpaHintLog),
+    cpaClozeSelf: loadStorageMap(STORAGE_KEYS.cpaClozeSelf),
+    backupMeta: loadStorageMap(STORAGE_KEYS.backupMeta),
   };
 
   const CHARTS = new Map();
@@ -184,6 +200,12 @@
         statusFilter: "all",
         page: 1,
       },
+      qmodalStuMode: true,
+      mmCardMode: true,
+      mmFullscreen: false,
+      clozeTier: "standard",
+      clozeFilter: "all",
+      hintUi: {},
     },
   };
 
@@ -381,15 +403,348 @@
     }
   }
 
+  function updatePersonalDataBadge() {
+    const btn = document.getElementById("btn-personal-data");
+    if (!btn) return;
+    const meta = USER_DATA.backupMeta || {};
+    const unsaved = Number(meta.unsaved_changes || 0);
+    let staleDays = 0;
+    if (meta.last_export_at) {
+      const t = Date.parse(meta.last_export_at);
+      if (!Number.isNaN(t)) staleDays = (Date.now() - t) / (1000 * 3600 * 24);
+    }
+    const needWarn = unsaved >= 5 || (meta.last_export_at && staleDays >= 3);
+    btn.innerHTML = needWarn
+      ? `💾 个人数据 <span class="btn-badge-warn" title="已有 ${unsaved} 条新改动建议导出备份">${unsaved > 0 ? unsaved : "!"}</span>`
+      : `💾 个人数据`;
+  }
+
+  function bumpUnsavedChanges() {
+    const meta = USER_DATA.backupMeta || {};
+    meta.unsaved_changes = Number(meta.unsaved_changes || 0) + 1;
+    USER_DATA.backupMeta = meta;
+    saveStorageMap(STORAGE_KEYS.backupMeta, meta);
+    updatePersonalDataBadge();
+  }
+
+  function getErrorLayers(itemId) {
+    const m = USER_DATA.questionMeta[itemId];
+    return m && Array.isArray(m.error_layers) ? m.error_layers : [];
+  }
+
   function buildNoteBoxHtml(itemId, placeholder) {
     const savedNote = USER_DATA.questionNotes[itemId] || "";
+    const curLayers = new Set(getErrorLayers(itemId));
     return `
       <div class="cpa-note-box" style="margin-top:10px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
           <strong style="font-size:13px;">✏️ 个人感悟与错因笔记（本地保存）</strong>
           <button type="button" class="btn btn-sm btn-ghost" data-save-qnote="${esc(itemId)}">💾 保存笔记</button>
         </div>
-        <textarea class="gb-textarea qnote-textarea" rows="6" data-qnote-input="${esc(itemId)}" placeholder="${esc(placeholder || "记录易错点、核心思路或个人感悟...")}">${esc(savedNote)}</textarea>
+        <div class="error-layer-chips" data-err-group="${esc(itemId)}">
+          <span class="muted" style="font-size:11.5px;">归因层级：</span>
+          ${ERROR_LAYER_META.map(
+            (em) =>
+              `<button type="button" class="err-chip ${curLayers.has(em.key) ? "active" : ""}" data-err-toggle="${esc(itemId)}" data-err-key="${esc(em.key)}" title="${esc(em.desc)}">${esc(em.short)}</button>`
+          ).join("")}
+        </div>
+        <textarea class="gb-textarea qnote-textarea" rows="2" data-qnote-input="${esc(itemId)}" placeholder="${esc(placeholder || "记录易错点、核心思路或个人感悟...")}">${esc(savedNote)}</textarea>
+      </div>
+    `;
+  }
+
+  // -------------------------------------------------------------------------
+  // CPA Journal Entry Engine (T-style Cards for Markmap, Notes, Answers)
+  // -------------------------------------------------------------------------
+
+  const _SIDE_RE = /^(差额借或贷|差额|借或贷|借|贷)(?:\s*[:：]\s*|\s+|$)/;
+  const _ANY_SIDE_SPLIT_RE = /(?<!或)(?=(?:差额借或贷|借或贷|借|贷)\s*[:：]|差额\s*[:：])/g;
+
+  function _extractAccountAndBasis(rawBody) {
+    const s = String(rawBody || "").trim();
+    if (!s) return { account: "", basis: "" };
+    const norm = s.replace(/（/g, "(").replace(/）/g, ")");
+    const idx = norm.indexOf("(");
+    if (idx === -1) return { account: s, basis: "" };
+    const inside = norm.slice(idx + 1).trim();
+    if (inside.startsWith("或")) {
+      return { account: s, basis: "" };
+    }
+    const acct = s.slice(0, idx).trim().replace(/[，,、]+$/, "");
+    let basis = s.slice(idx).trim();
+    if (basis.startsWith("(") && basis.endsWith(")")) {
+      basis = basis.slice(1, -1).trim();
+    } else if (basis.startsWith("（") && basis.endsWith("）")) {
+      basis = basis.slice(1, -1).trim();
+    }
+    return { account: acct, basis };
+  }
+
+  function parseInlineEntry(raw) {
+    const text = String(raw || "").trim().replace(/^`+|`+$/g, "").trim();
+    if (!text) return null;
+    if (!/(?:借|贷)\s*[:：]/.test(text)) return null;
+
+    const rawChunks = text.split(/[；;]+/);
+    const tokens = [];
+    for (const chunk of rawChunks) {
+      const c = chunk.trim();
+      if (!c) continue;
+      const parts = c.split(_ANY_SIDE_SPLIT_RE);
+      for (const p of parts) {
+        const ps = p.trim();
+        if (ps) tokens.push(ps);
+      }
+    }
+
+    const lines = [];
+    let currentSide = "";
+    for (const tok of tokens) {
+      const m = tok.match(_SIDE_RE);
+      let body = tok;
+      if (m) {
+        currentSide = m[1];
+        body = tok.slice(m[0].length).trim();
+      } else if (!currentSide) {
+        return null;
+      }
+      if (!body) continue;
+
+      const bodyNorm = body.replace(/（/g, "(").replace(/）/g, ")");
+      const hasParen = bodyNorm.includes("(");
+      const subParts = hasParen ? [body] : body.split("、");
+      for (const sp of subParts) {
+        const spTrim = sp.trim();
+        if (!spTrim) continue;
+        const { account, basis } = _extractAccountAndBasis(spTrim);
+        if (!account) continue;
+        lines.push({ side: currentSide, account, basis });
+      }
+    }
+
+    if (lines.length < 2) return null;
+    const sides = new Set(lines.map((l) => l.side));
+    const hasDr = sides.has("借") || sides.has("借或贷") || sides.has("差额借或贷");
+    const hasCr = sides.has("贷") || sides.has("借或贷") || sides.has("差额") || sides.has("差额借或贷");
+    if (!hasDr || !hasCr) return null;
+    return lines;
+  }
+
+  function _isCreditSide(side) {
+    return side === "贷" || side === "差额" || side === "差额借或贷";
+  }
+
+  function entryLinesToCardHtml(lines, compactForMarkmap) {
+    if (!lines || !lines.length) return "";
+    const wrapCls = compactForMarkmap ? "mm-je-card" : "je-card";
+    const lineCls = compactForMarkmap ? "mm-je-line" : "je-line";
+    const sideCls = compactForMarkmap ? "mm-je-side" : "je-side";
+    const drCls = compactForMarkmap ? "mm-je-dr" : "je-dr";
+    const crCls = compactForMarkmap ? "mm-je-cr" : "je-cr";
+    const acctCls = compactForMarkmap ? "mm-je-acct" : "je-acct";
+    const basisCls = compactForMarkmap ? "mm-je-basis" : "je-basis";
+
+    const rows = lines
+      .map((ln) => {
+        const isCr = _isCreditSide(ln.side);
+        const sidePill = `<span class="${sideCls} ${isCr ? crCls : drCls}">${esc(ln.side)}</span>`;
+        const acctSpan = `<span class="${acctCls}">${esc(ln.account)}</span>`;
+        const basisSpan = ln.basis ? ` <span class="${basisCls}">(${esc(ln.basis)})</span>` : "";
+        return `<div class="${lineCls}${isCr ? " is-credit" : ""}">${sidePill}${acctSpan}${basisSpan}</div>`;
+      })
+      .join("");
+    return `<div class="${wrapCls}">${rows}</div>`;
+  }
+
+  function transformMdForMarkmap(mdText) {
+    if (!STATE.cpa.mmCardMode) return mdText || "";
+    const out = [];
+    for (const line of String(mdText || "").split(/\r?\n/)) {
+      const m = line.match(/^(\s*[-*]\s+)(?:([^`:\n]{1,36}?)\s*[:：]\s*)?`([^`\n]+)`\s*$/);
+      if (m) {
+        const parsed = parseInlineEntry(m[3]);
+        if (parsed) {
+          const prefix = m[2] ? `${m[2]}：` : "";
+          out.push(`${m[1]}${prefix}${entryLinesToCardHtml(parsed, true)}`);
+          continue;
+        }
+      }
+      out.push(line);
+    }
+    return out.join("\n");
+  }
+
+  function renderOfficialAnswerHtml(rawText) {
+    const lines = String(rawText || "").split(/\r?\n/);
+    const blocks = [];
+    let entryBuf = [];
+    let proseBuf = [];
+
+    const flushProse = () => {
+      if (!proseBuf.length) return;
+      blocks.push(`<div class="readable-text" style="margin:4px 0;">${esc(proseBuf.join("\n"))}</div>`);
+      proseBuf = [];
+    };
+    const flushEntries = () => {
+      if (!entryBuf.length) return;
+      const joined = entryBuf.join("；");
+      const parsed = parseInlineEntry(joined);
+      if (parsed) {
+        blocks.push(entryLinesToCardHtml(parsed, false));
+      } else {
+        blocks.push(`<div class="readable-text" style="margin:4px 0;">${esc(entryBuf.join("\n"))}</div>`);
+      }
+      entryBuf = [];
+    };
+
+    for (const ln of lines) {
+      const t = ln.trim();
+      if (_SIDE_RE.test(t) && (t.includes("：") || t.includes(":"))) {
+        if (/^(?:借|借或贷)\s*[:：]/.test(t) && entryBuf.some((x) => /^(?:贷|差额)/.test(x.trim()))) {
+          flushEntries();
+        }
+        flushProse();
+        entryBuf.push(t);
+      } else if (entryBuf.length && t && !/^[（(]?\d+[)）.、]|^【|^答案|^解析/.test(t) && t.length < 45 && /[——\-]|\d/.test(t)) {
+        entryBuf.push(t);
+      } else {
+        flushEntries();
+        proseBuf.push(ln);
+      }
+    }
+    flushEntries();
+    flushProse();
+    return blocks.join("") || `<div class="readable-text">${esc(rawText)}</div>`;
+  }
+
+  // -------------------------------------------------------------------------
+  // CPA Zero-Spoiler Hint Engine
+  // -------------------------------------------------------------------------
+
+  const _STEM_RISK_RULES = [
+    [/所得税|税率/, "🎯 题干出现「所得税/税率」：主分录完成后，别忘了检查是否需要联动确认/冲回递延所得税！"],
+    [/交易费用|佣金|手续费|审计费|评估费/, "🎯 题干出现「交易费用/中介费」：区分是计入当期损益（如投资收益/管理费用）还是资本化计入初始成本！"],
+    [/增持|减持|丧失控制权|达到重大影响|剩余股权/, "🎯 题干涉及「增减持跨界转换」：先判是否跨越金融工具↔长投准则边界，原股权按公允还是账面结转？"],
+    [/关联方|母公司|子公司|控股股东|同一控制/, "🎯 题干涉及「关联方/同控」：警惕权益性交易（进资本公积/留存收益）或内部未实现交易损益抵销！"],
+    [/退货|质保|可变对价|合同变更|积分|主要责任人/, "🎯 题干涉及「特殊收入条款」：先核对控制权归属与可变对价/退货率估计限制条件！"],
+    [/月\s*\d+\s*日|半年|年度中间|次月/, "🎯 题干含「年中时间节点」：折旧、摊销与实际利率计息务必核对起止月份权重！"],
+  ];
+
+  function buildQuestionHintData(q, tmaps) {
+    const stem = String(q.stem || "");
+    const hint1 = [];
+    for (const [re, msg] of _STEM_RISK_RULES) {
+      if (re.test(stem)) hint1.push(msg);
+      if (hint1.length >= 3) break;
+    }
+
+    const pbData = DATA.cpaPlaybooks || {};
+    const qPlays = (pbData.question_to_plays && pbData.question_to_plays[q.question_id]) || [];
+    const guideQs = [];
+    for (const ref of qPlays) {
+      const chPb = pbData.chapters && pbData.chapters[ref.chapter_id];
+      if (!chPb) continue;
+      for (const stg of chPb.stages || []) {
+        const pl = (stg.plays || []).find((x) => x.play_id === ref.play_id);
+        if (pl && Array.isArray(pl.guide_questions)) {
+          for (const gq of pl.guide_questions) {
+            if (gq && !guideQs.includes(gq)) guideQs.push(gq);
+          }
+        }
+      }
+    }
+    if (guideQs.length) {
+      guideQs.slice(0, 3).forEach((gq) => hint1.push(`🧭 套路引导：${gq}`));
+    } else {
+      const uinfo = (tmaps && tmaps.l2 && tmaps.l2[q.l2_id]) || {};
+      (uinfo.socratic_prompts || []).slice(0, 2).forEach((sp) => hint1.push(`💭 边界自问：${sp}`));
+    }
+
+    const kpIds = Array.isArray(q.kp_ids) ? q.kp_ids : [];
+    const kpCount = Math.max(kpIds.length, 1);
+    const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
+    if (kpCount >= 2) {
+      const chs = new Set(kpIds.map((k) => (treeKps[k] ? treeKps[k].chapter_id : null)).filter(Boolean));
+      const chSpan = chs.size >= 2 ? `（跨 ${chs.size} 章）` : "";
+      hint1.push(`🕯️ 多考点综合预警：本题串联 ${kpCount} 个核心知识点${chSpan}，主分录写完后请自检“第二盏灯”是否点亮！`);
+    }
+
+    const priKid = q.primary_kp_id || kpIds[0] || "";
+    const kpInfo = treeKps[priKid] || {};
+    const uinfo = (tmaps && tmaps.l2 && tmaps.l2[q.l2_id]) || {};
+    const coordPath = [kpInfo.chapter_name || uinfo.name, kpInfo.section_title, kpInfo.kp_title || q.kp_title]
+      .filter(Boolean)
+      .join(" › ");
+    const l4Titles = (kpInfo.l4_l5_outline || [])
+      .map((d) => (d && d.title ? String(d.title) : ""))
+      .filter(Boolean)
+      .slice(0, 6);
+
+    return {
+      hint1,
+      coordPath,
+      l4Titles,
+      hint2Scope: q.hint2_scope || "",
+    };
+  }
+
+  function recordHintUnlockLocal(qid, level, wroteEye) {
+    const prev = USER_DATA.cpaHintLog[qid] || {};
+    const nextLvl = Math.max(Number(prev.max_hint || 0), Number(level || 0));
+    const nextEye = Boolean(prev.wrote_eye) || Boolean(wroteEye);
+    USER_DATA.cpaHintLog[qid] = {
+      max_hint: nextLvl,
+      wrote_eye: nextEye,
+      updated_at: new Date().toISOString().slice(0, 19).replace("T", " "),
+    };
+    saveStorageMap(STORAGE_KEYS.cpaHintLog, USER_DATA.cpaHintLog);
+    syncUnifiedLocalData();
+    bumpUnsavedChanges();
+  }
+
+  function buildCompactHintBarHtml(q, tmaps) {
+    const qid = q.question_id;
+    const ui = STATE.cpa.hintUi[qid] || { h1: false, h2: false, eye: false };
+    const hd = buildQuestionHintData(q, tmaps);
+
+    let panels = "";
+    if (ui.eye) {
+      panels += `
+        <div class="hint-eye-box">
+          <input type="text" class="gb-input" data-eye-input="${esc(qid)}" placeholder="写一句你的第一眼题眼（例如：5%→25% + 税率 → 跨准则重计量）" />
+          <button type="button" class="btn btn-sm btn-primary" data-save-eye="${esc(qid)}">💾 存入笔记</button>
+        </div>`;
+    }
+    if (ui.h1) {
+      panels += `
+        <div class="hint-panel">
+          <strong>💡 提示 1：审题路标与防坑自检（0剧透）</strong>
+          <ul>${(hd.hint1.length ? hd.hint1 : ["请先独立列出关键会计分录或计算口径。"]).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        </div>`;
+    }
+    if (ui.h2) {
+      panels += `
+        <div class="hint-panel">
+          <strong>🧭 提示 2：封闭域坐标定位</strong>
+          <ul>
+            ${hd.coordPath ? `<li><strong>教材坐标</strong>：<code>${esc(hd.coordPath)}</code></li>` : ""}
+            ${hd.l4Titles.length ? `<li><strong>下辖细目</strong>：${hd.l4Titles.map((t) => `<code>${esc(t)}</code>`).join(" ｜ ")}</li>` : ""}
+            ${hd.hint2Scope ? `<li><strong>审题切口</strong>：${esc(hd.hint2Scope)}</li>` : ""}
+          </ul>
+        </div>`;
+    }
+
+    return `
+      <div class="hint-bar" data-hint-wrap="${esc(qid)}">
+        <div class="hint-bar-row">
+          <span class="hint-bar-label">💡 渐进提示（0剧透）</span>
+          <div class="hint-bar-btns">
+            <button type="button" class="btn btn-sm btn-ghost ${ui.h1 ? "hint-btn-active" : ""}" data-toggle-hint="${esc(qid)}" data-hint-kind="h1">💡 提示1：审题防坑</button>
+            <button type="button" class="btn btn-sm btn-ghost ${ui.h2 ? "hint-btn-active" : ""}" data-toggle-hint="${esc(qid)}" data-hint-kind="h2">🧭 提示2：教材坐标</button>
+            <button type="button" class="btn btn-sm btn-ghost ${ui.eye ? "hint-btn-active" : ""}" data-toggle-hint="${esc(qid)}" data-hint-kind="eye">✍️ 记一句题眼</button>
+          </div>
+        </div>
+        ${panels}
       </div>
     `;
   }
@@ -555,6 +910,8 @@
       showToast(`${icon} 已标记为「${targetStatus}」（上方筛选器可随时汇总复盘）`);
     }
     saveStorageMap(storageKey, progressMap);
+    syncUnifiedLocalData();
+    bumpUnsavedChanges();
   }
 
   function buildPagerHtml(page, totalPages, totalItems, unitLabel, extraText) {
@@ -648,9 +1005,9 @@
         </div>
         <div class="page-stage">
           <img class="page-stage-img" loading="lazy" data-tb-img alt="原书扫描页" />
-          <div class="page-zone page-zone-prev" data-zone-act="prev" title="点击左侧上一页"><span class="page-zone-hint">‹ 上一页</span></div>
+          <div class="page-zone page-zone-prev" data-zone-act="prev" title="点击左侧上一页"><span class="page-zone-hint">‹</span></div>
           <div class="page-zone page-zone-zoom" data-zone-act="zoom" title="点击中间放大预览（放大后也可翻页）"><span class="page-zone-hint">🔍 放大</span></div>
-          <div class="page-zone page-zone-next" data-zone-act="next" title="点击右侧下一页"><span class="page-zone-hint">下一页 ›</span></div>
+          <div class="page-zone page-zone-next" data-zone-act="next" title="点击右侧下一页"><span class="page-zone-hint">›</span></div>
         </div>
         <div class="page-stage-tip">提示：点击图片左侧翻上一页 · 点击中间放大（最上层可继续翻页） · 点击右侧翻下一页</div>
         ${
@@ -2685,20 +3042,77 @@
       `;
     }
 
+    let playsBlock = "";
+    const qPlayRefs = (DATA.cpaPlaybooks && DATA.cpaPlaybooks.question_to_plays && DATA.cpaPlaybooks.question_to_plays[q.question_id]) || [];
+    if (qPlayRefs.length) {
+      const cardsHtml = qPlayRefs
+        .map((ref) => {
+          const chPb = DATA.cpaPlaybooks.chapters && DATA.cpaPlaybooks.chapters[ref.chapter_id];
+          let playObj = null;
+          if (chPb) {
+            for (const stg of chPb.stages || []) {
+              const found = (stg.plays || []).find((x) => x.play_id === ref.play_id);
+              if (found) {
+                playObj = found;
+                break;
+              }
+            }
+          }
+          if (!playObj) return "";
+          const entriesHtml = (playObj.entries || [])
+            .map((e) => {
+              const lines = (e.lines || []).map((ln) => ({
+                side: ln.side || "借",
+                account: ln.account || "",
+                basis: ln.basis || "",
+              }));
+              return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
+            })
+            .join("");
+          const trapsHtml = (playObj.traps || []).length
+            ? `<ul class="playbook-traps">${playObj.traps.map((tr) => `<li>⚠️ ${esc(tr)}</li>`).join("")}</ul>`
+            : "";
+          return `
+            <div class="playbook-play-card">
+              <div class="playbook-play-head">
+                <strong>${esc(playObj.play_id)} · ${esc(playObj.title)}</strong>
+                <button type="button" class="btn btn-sm btn-ghost" data-jump-notes-ch="${esc(ref.chapter_id)}">📝 去笔记区看本章套路</button>
+              </div>
+              <div style="font-size:12.5px;color:#475569;"><strong>触发条件：</strong>${esc(playObj.trigger || "")}</div>
+              ${entriesHtml}
+              ${trapsHtml}
+            </div>`;
+        })
+        .filter(Boolean)
+        .join("");
+      if (cardsHtml) {
+        playsBlock = `
+          <details class="inner-fold" style="margin-top:8px;">
+            <summary>🧭 本题对应实战套路卡（${qPlayRefs.length}条）</summary>
+            <div class="inner-fold-body">${cardsHtml}</div>
+          </details>`;
+      }
+    }
+
     return `
       ${parentBlock}
       ${kpSelectorHtml}
       <div class="cpa-grid-2x2">
         <details class="inner-fold">
           <summary>✅ 查看官方答案与分录</summary>
-          <div class="inner-fold-body">
-            <div class="readable-text">${esc(q.official_answer)}</div>
+          <div class="inner-fold-body" data-ans-wrap="${esc(q.question_id)}">
+            <div style="display:flex;justify-content:flex-end;margin-bottom:4px;">
+              <button type="button" class="btn btn-sm btn-ghost" data-toggle-raw-ans="${esc(q.question_id)}">📋 切换纯文本</button>
+            </div>
+            <div data-ans-card="${esc(q.question_id)}">${renderOfficialAnswerHtml(q.official_answer)}</div>
+            <div class="readable-text hidden" data-ans-raw="${esc(q.question_id)}">${esc(q.official_answer)}</div>
           </div>
         </details>
         ${anFoldHtml}
         ${tbFoldHtml}
         ${simFoldHtml}
       </div>
+      ${playsBlock}
       ${noteBoxHtml}
       ${overrideHtml}
     `;
@@ -2715,6 +3129,7 @@
         <button type="button" class="subtab-btn ${st.tab === "prac" ? "active" : ""}" data-cpa-tab="prac">🏋️ 分层分类 CPA 真题集中练习</button>
         <button type="button" class="subtab-btn ${st.tab === "tb" ? "active" : ""}" data-cpa-tab="tb">📚 全书教材例题库（全30章·${exTotal}例）</button>
         <button type="button" class="subtab-btn ${st.tab === "notes" ? "active" : ""}" data-cpa-tab="notes">📝 结构化笔记（全30章·Markmap）</button>
+        <button type="button" class="subtab-btn ${st.tab === "sgd" ? "active" : ""}" data-cpa-tab="sgd">🧭 个人 SGD 诊断与靶向清零</button>
       </div>
       <div id="cpa-tab-body"></div>
     `;
@@ -2730,6 +3145,7 @@
     if (st.tab === "dash") renderCpaDash();
     else if (st.tab === "prac") renderCpaPrac();
     else if (st.tab === "tb") renderCpaTb();
+    else if (st.tab === "sgd") renderCpaSgd();
     else renderCpaNotes();
   }
 
@@ -3362,13 +3778,11 @@
       .map((q) => {
         const curSt = PROGRESS.cpa[q.question_id] || "未练习";
         const hdr = formatCpaTitle(q, p.mode !== "stu");
-        const uinfo = tmaps.l2[q.l2_id] || {};
-        const prompts = (uinfo.socratic_prompts || []).join(" ｜ ");
         const extras = cpaCardExtrasHtml(q, tmaps, parentMap, p.mode);
         const bodyBlock =
           p.mode === "stu"
             ? `
-              <div class="socratic-hint">💡 <strong>独立思考自检（不代劳）</strong>：${esc(prompts || "请先独立列出关键会计分录或计算口径。")}</div>
+              ${buildCompactHintBarHtml(q, tmaps)}
               <details class="inner-fold">
                 <summary>🔍 做完后展开答案、详解原页与教材归属</summary>
                 <div class="inner-fold-body">${extras}</div>
@@ -3937,13 +4351,14 @@
       DATA.gkTax = gkTax;
       DATA.gkData = gkData;
     } else {
-      const [cpaTax, cpaData, cpaExamples, cpaTree, cpaExamMap, cpaNotes] = await Promise.all([
+      const [cpaTax, cpaData, cpaExamples, cpaTree, cpaExamMap, cpaNotes, cpaPlaybooks] = await Promise.all([
         fetchJsonChecked("./data/cpa_taxonomy.json"),
         fetchJsonChecked("./data/cpa_data.json"),
         fetchJsonChecked("./data/cpa_examples.json"),
         fetchJsonChecked("./data/cpa_syllabus_tree.json").catch(() => null),
         fetchJsonChecked("./data/cpa_exam_map.json").catch(() => null),
         fetchJsonChecked("./data/cpa_notes_bundle.json").catch(() => null),
+        fetchJsonChecked("./data/cpa_playbooks.json").catch(() => null),
       ]);
       DATA.cpaTax = cpaTax;
       DATA.cpaData = cpaData;
@@ -3951,6 +4366,7 @@
       DATA.cpaTree = cpaTree;
       DATA.cpaExamMap = cpaExamMap;
       DATA.cpaNotes = cpaNotes;
+      DATA.cpaPlaybooks = cpaPlaybooks;
     }
     LOADED_SUBJECTS[subj] = true;
     if (lb) lb.hidden = true;
@@ -4018,8 +4434,11 @@
           cpa_ex: PROGRESS.cpaEx,
         },
         question_notes: USER_DATA.questionNotes,
+        question_meta: USER_DATA.questionMeta,
         cpa_kp_overrides: USER_DATA.cpaKpOverrides,
         cpa_notes_custom: USER_DATA.cpaNotesCustom,
+        cpa_hint_log: USER_DATA.cpaHintLog,
+        cpa_cloze_self: USER_DATA.cpaClozeSelf,
       };
       localStorage.setItem(STORAGE_KEYS.unified, JSON.stringify(payload));
     } catch (_) {}
@@ -4088,10 +4507,203 @@
     `;
   }
 
+  function renderPlaybookStageCardsHtml(chPb) {
+    if (!chPb || !Array.isArray(chPb.stages) || !chPb.stages.length) return "";
+    const stagesHtml = chPb.stages
+      .map((stg) => {
+        const plays = stg.plays || [];
+        if (!plays.length) return "";
+        const playsHtml = plays
+          .map((pl) => {
+            const qids = (pl.evidence && pl.evidence.questions) || [];
+            const entriesHtml = (pl.entries || [])
+              .map((e) => {
+                const lines = (e.lines || []).map((ln) => ({
+                  side: ln.side || "借",
+                  account: ln.account || "",
+                  basis: ln.basis || "",
+                }));
+                return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
+              })
+              .join("");
+            const trapsHtml = (pl.traps || []).length
+              ? `<ul class="playbook-traps">${pl.traps.map((tr) => `<li>⚠️ ${esc(tr)}</li>`).join("")}</ul>`
+              : "";
+            const jumpBtn = qids.length
+              ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(qids.join(","))}" data-jump-title="${esc(pl.play_id + " " + pl.title)}">🚀 关联真题 (${qids.length}题)</button>`
+              : "";
+            return `
+              <div class="playbook-play-card">
+                <div class="playbook-play-head">
+                  <strong>${esc(pl.play_id)} · ${esc(pl.title)}</strong>
+                  ${jumpBtn}
+                </div>
+                <div style="font-size:12.5px;color:#475569;"><strong>触发条件：</strong>${esc(pl.trigger || "")}</div>
+                ${entriesHtml}
+                ${trapsHtml}
+              </div>`;
+          })
+          .join("");
+        return `
+          <div class="playbook-stage-card">
+            <h4 class="playbook-stage-title">${esc(stg.title || stg.stage_id || "")}</h4>
+            ${playsHtml}
+          </div>`;
+      })
+      .join("");
+    if (!stagesHtml) return "";
+    return `
+      <details class="inner-fold" open style="margin-bottom:12px;">
+        <summary>🧭 本章实战套路卡片视图（按骨架阶段分组 · 支持真题直达）</summary>
+        <div class="inner-fold-body">${stagesHtml}</div>
+      </details>`;
+  }
+
+  function _maskAcctHint(acct) {
+    const s = String(acct || "").trim();
+    if (!s) return "____";
+    const dashIdx = s.indexOf("——");
+    if (dashIdx > 0) return `${s.slice(0, dashIdx)}——[____]`;
+    if (s.length <= 2) return "____";
+    return s[0] + "____" + s[s.length - 1];
+  }
+
+  function renderClozePlayPromptHtml(pl, tier) {
+    if (tier === "exam") {
+      return `<div class="readable-text" style="padding:8px 10px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;">
+        <strong>🔴 考场盲写模式（仅给触发条件）：</strong><br/>请合书独立写出本场景涉及的全部会计分录方向、一级科目、明细科目及金额计算口径。
+      </div>`;
+    }
+    const entries = pl.entries || [];
+    return entries
+      .map((e) => {
+        const lines = (e.lines || []).map((ln) => {
+          const rawAcct = ln.account || "";
+          const rawSide = ln.side || "借";
+          const rawBasis = ln.basis || "";
+          if (tier === "hint") {
+            return { side: rawSide, account: _maskAcctHint(rawAcct), basis: rawBasis };
+          }
+          if (tier === "standard") {
+            return { side: "？", account: "________", basis: rawBasis ? "（口径自填）" : "" };
+          }
+          return { side: "？", account: "________", basis: "" };
+        });
+        return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
+      })
+      .join("");
+  }
+
+  function renderCloze2SectionHtml(chPb) {
+    if (!chPb || !Array.isArray(chPb.stages)) return "";
+    const st = STATE.cpa;
+    const tier = st.clozeTier || "standard";
+    const filterMode = st.clozeFilter || "all";
+
+    const allPlays = [];
+    for (const stg of chPb.stages) {
+      for (const pl of stg.plays || []) {
+        allPlays.push({ stageTitle: stg.title || stg.stage_id || "", pl });
+      }
+    }
+    if (!allPlays.length) return "";
+
+    let okCnt = 0;
+    let forgotCnt = 0;
+    for (const { pl } of allPlays) {
+      const rec = USER_DATA.cpaClozeSelf[pl.play_id];
+      if (rec) {
+        if (rec.ok) okCnt++;
+        else forgotCnt++;
+      }
+    }
+
+    const filtered = allPlays.filter(({ pl }) => {
+      const rec = USER_DATA.cpaClozeSelf[pl.play_id];
+      if (filterMode === "forgot") return rec && rec.ok === false;
+      if (filterMode === "todo") return !rec;
+      return true;
+    });
+
+    const tiers = [
+      ["hint", "🟢 入门（遮科目）"],
+      ["standard", "🔵 标准（遮借贷+方向）"],
+      ["blank", "🟠 进阶（全白板默写）"],
+      ["exam", "🔴 考场（仅给触发条件）"],
+    ];
+
+    return `
+      <div class="cloze-toolbar">
+        <div class="chip-group">
+          ${tiers
+            .map(
+              ([id, lbl]) =>
+                `<button type="button" class="chip chip-sm ${tier === id ? "active" : ""}" data-cloze-tier="${id}">${lbl}</button>`
+            )
+            .join("")}
+        </div>
+        <div class="chip-group">
+          <button type="button" class="chip chip-sm ${filterMode === "all" ? "active" : ""}" data-cloze-filter="all">全部 (${allPlays.length})</button>
+          <button type="button" class="chip chip-sm ${filterMode === "forgot" ? "active" : ""}" data-cloze-filter="forgot">❌ 忘了 (${forgotCnt})</button>
+          <button type="button" class="chip chip-sm ${filterMode === "todo" ? "active" : ""}" data-cloze-filter="todo">⬜ 未自测 (${allPlays.length - okCnt - forgotCnt})</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:12.5px;margin-bottom:10px;">
+        自测进度：✅ 会了 <strong>${okCnt}</strong> / ${allPlays.length} ｜ ❌ 忘了 <strong>${forgotCnt}</strong>（记录本地持久化并计入 SGD 诊断）
+      </div>
+      ${
+        filtered.length
+          ? filtered
+              .map(({ stageTitle, pl }) => {
+                const rec = USER_DATA.cpaClozeSelf[pl.play_id];
+                const cardCls = rec ? (rec.ok ? "is-ok" : "is-forgot") : "";
+                const statusTxt = rec ? (rec.ok ? "✅ 上次：会了" : "❌ 上次：忘了") : "⬜ 未自测";
+                const fullEntriesHtml = (pl.entries || [])
+                  .map((e) => {
+                    const lines = (e.lines || []).map((ln) => ({
+                      side: ln.side || "借",
+                      account: ln.account || "",
+                      basis: ln.basis || "",
+                    }));
+                    return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
+                  })
+                  .join("");
+                const trapsHtml = (pl.traps || []).length
+                  ? `<ul class="playbook-traps">${pl.traps.map((tr) => `<li>⚠️ ${esc(tr)}</li>`).join("")}</ul>`
+                  : "";
+                return `
+                  <div class="cloze-card ${cardCls}" data-cloze-card="${esc(pl.play_id)}">
+                    <div class="playbook-play-head">
+                      <div>
+                        <strong>${esc(pl.play_id)} · ${esc(pl.title)}</strong>
+                        <span class="muted" style="font-size:12px;margin-left:6px;">[${esc(stageTitle)}]</span>
+                      </div>
+                      <span class="muted" style="font-size:12px;">${statusTxt}</span>
+                    </div>
+                    <div style="font-size:13px;color:#334155;margin-bottom:6px;"><strong>触发条件：</strong>${esc(pl.trigger || "")}</div>
+                    ${renderClozePlayPromptHtml(pl, tier)}
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
+                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-reveal="${esc(pl.play_id)}">👁️ 揭晓完整分录与易错坑</button>
+                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-rate="${esc(pl.play_id)}" data-rate-ok="1">✅ 会了</button>
+                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-rate="${esc(pl.play_id)}" data-rate-ok="0">❌ 忘了</button>
+                    </div>
+                    <div class="cloze-reveal-box hidden" data-cloze-answer="${esc(pl.play_id)}">
+                      ${fullEntriesHtml}
+                      ${trapsHtml}
+                    </div>
+                  </div>`;
+              })
+              .join("")
+          : `<div class="empty-state">当前筛选下没有匹配的套路卡片。</div>`
+      }
+    `;
+  }
+
   function renderCpaNotes() {
     const body = document.getElementById("cpa-tab-body");
     if (!body) return;
     const bundle = DATA.cpaNotes || { chapters: {} };
+    const pbChapters = (DATA.cpaPlaybooks && DATA.cpaPlaybooks.chapters) || {};
     const st = STATE.cpa;
     if (!st.noteScope) st.noteScope = "fullbook";
     if (!st.noteEdition) st.noteEdition = "coach";
@@ -4099,11 +4711,19 @@
     const chOpts = (DATA.cpaTax && DATA.cpaTax.l2_units ? DATA.cpaTax.l2_units : [])
       .slice()
       .sort((a, b) => compareNaturalId(a.id, b.id))
-      .map((u) => ({
-        id: u.id,
-        label: `${u.id} ${u.name}`,
-      }));
+      .map((u) => {
+        const pb = pbChapters[u.id];
+        const playCnt = pb
+          ? (pb.stages || []).reduce((s, stg) => s + (stg.plays || []).length, 0)
+          : 0;
+        const badge = playCnt > 0 ? ` ⭐(${playCnt}套路)` : "";
+        return {
+          id: u.id,
+          label: `${u.id} ${u.name}${badge}`,
+        };
+      });
 
+    const activeChPb = pbChapters[st.noteScope] || null;
     const noteKey = `${st.noteScope}_${st.noteEdition}`;
     let baseEntry = null;
     if (st.noteScope === "fullbook") {
@@ -4120,6 +4740,37 @@
       ? USER_DATA.cpaNotesCustom[noteKey]
       : defaultMd;
 
+    const topVisualBlock =
+      st.noteEdition === "coach"
+        ? `<div class="markmap-toolbar">
+            <span class="muted" style="font-size:12px;">思维导图视图（支持滚轮缩放 / 拖拽平移 / 点击节点展开）</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-card-toggle">${st.mmCardMode ? "🔀 分录：多行卡" : "🔀 分录：紧凑单行"}</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-expand-all">展开全部</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fold-2">折叠至2级</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fit">适应画布</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fullscreen">${st.mmFullscreen ? "✖ 退出全屏" : "⛶ 全屏"}</button>
+            </div>
+          </div>
+          <div class="markmap-box ${st.mmFullscreen ? "is-fullscreen" : ""}" id="cpa-markmap-box"><svg id="cpa-markmap-svg"></svg></div>
+          ${renderPlaybookStageCardsHtml(activeChPb)}`
+        : activeChPb
+          ? `${renderCloze2SectionHtml(activeChPb)}`
+          : `<div class="socratic-hint" style="margin-bottom:10px;">🧠 <strong>主动回忆提示</strong>：先合书口述或默写 <code>[___]</code> 挖空处，再切换「完整版」对照思维导图复盘（注：标有 ⭐ 的试点章节已支持 Cloze 2.0 四档翻卡自测）。</div>`;
+
+    const editorHtml = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <strong>📝 Markdown 编辑区（<code>${esc(filename)}</code>）</strong>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-sm btn-primary" id="cpa-note-save">💾 保存到本地浏览器</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="cpa-note-download">⬇️ 下载当前 .md</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="cpa-note-reset">↩️ 恢复基准版本</button>
+        </div>
+      </div>
+      <textarea id="cpa-note-textarea" class="note-editor-area">${esc(activeMd)}</textarea>
+      <p class="muted" style="margin-top:8px;font-size:12px;">💡 目前看板更新较频，请及时下载保存好自己的数据。</p>
+    `;
+
     body.innerHTML = `
       <div class="card">
         <div class="filter-grid" style="margin-bottom:12px;">
@@ -4134,41 +4785,28 @@
           <div class="field-group">
             <span class="field-label">笔记视图版本</span>
             <div class="chip-group">
-              <button type="button" class="chip ${st.noteEdition === "coach" ? "active" : ""}" data-note-ed="coach">🧑‍🏫 完整版（思维导图 ＋ Markdown）</button>
-              <button type="button" class="chip ${st.noteEdition === "student" ? "active" : ""}" data-note-ed="student">🧑‍🎓 挖空自测版（合书主动回忆）</button>
+              <button type="button" class="chip ${st.noteEdition === "coach" ? "active" : ""}" data-note-ed="coach">🧑‍🏫 完整版（思维导图 ＋ 套路卡）</button>
+              <button type="button" class="chip ${st.noteEdition === "student" ? "active" : ""}" data-note-ed="student">🧑‍🎓 挖空自测版（Cloze 2.0）</button>
             </div>
           </div>
         </div>
 
-        ${
-          st.noteEdition === "coach"
-            ? `<div class="markmap-toolbar">
-                <span class="muted" style="font-size:12px;">思维导图视图（支持滚轮缩放 / 拖拽平移 / 点击节点展开）</span>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-expand-all">展开全部</button>
-                  <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fold-2">折叠至2级</button>
-                  <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fit">适应画布</button>
-                </div>
-              </div>
-              <div class="markmap-box"><svg id="cpa-markmap-svg"></svg></div>`
-            : `<div class="socratic-hint" style="margin-bottom:10px;">🧠 <strong>主动回忆提示</strong>：先合书口述或默写 <code>[___]</code> 挖空处，再切换「完整版」对照思维导图复盘。</div>`
-        }
+        ${topVisualBlock}
 
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <strong>📝 Markdown 编辑区（<code>${esc(filename)}</code>）</strong>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm btn-primary" id="cpa-note-save">💾 保存到本地浏览器</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="cpa-note-download">⬇️ 下载当前 .md</button>
-            <button type="button" class="btn btn-sm btn-ghost" id="cpa-note-reset">↩️ 恢复基准版本</button>
-          </div>
-        </div>
-        <textarea id="cpa-note-textarea" class="note-editor-area">${esc(activeMd)}</textarea>
-        <p class="muted" style="margin-top:8px;font-size:12px;">💡 目前看板更新较频，请及时下载保存好自己的数据。</p>
+        ${
+          st.noteEdition === "student" && activeChPb
+            ? `<details class="inner-fold" style="margin-top:10px;"><summary>📝 展开传统 Markdown 挖空文本（可编辑/下载）</summary><div class="inner-fold-body">${editorHtml}</div></details>`
+            : editorHtml
+        }
       </div>
     `;
 
     if (st.noteEdition === "coach") {
-      renderMarkmapIntoSvg("cpa-markmap-svg", activeMd, st.noteScope === "fullbook" ? 2 : 3);
+      renderMarkmapIntoSvg("cpa-markmap-svg", transformMdForMarkmap(activeMd), st.noteScope === "fullbook" ? 2 : 3);
+      document.getElementById("cpa-mm-card-toggle")?.addEventListener("click", () => {
+        st.mmCardMode = !st.mmCardMode;
+        renderCpaNotes();
+      });
       document.getElementById("cpa-mm-expand-all")?.addEventListener("click", () => {
         if (window.__gteduMarkmap) setMarkmapFold(window.__gteduMarkmap, 0);
       });
@@ -4177,6 +4815,46 @@
       });
       document.getElementById("cpa-mm-fit")?.addEventListener("click", () => {
         window.__gteduMarkmap?.fit();
+      });
+      document.getElementById("cpa-mm-fullscreen")?.addEventListener("click", () => {
+        st.mmFullscreen = !st.mmFullscreen;
+        renderCpaNotes();
+      });
+    } else if (activeChPb) {
+      body.querySelectorAll("[data-cloze-tier]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          st.clozeTier = btn.getAttribute("data-cloze-tier");
+          renderCpaNotes();
+        });
+      });
+      body.querySelectorAll("[data-cloze-filter]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          st.clozeFilter = btn.getAttribute("data-cloze-filter");
+          renderCpaNotes();
+        });
+      });
+      body.querySelectorAll("[data-cloze-reveal]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pid = btn.getAttribute("data-cloze-reveal");
+          const ansEl = body.querySelector(`[data-cloze-answer="${CSS.escape(pid)}"]`);
+          if (ansEl) ansEl.classList.toggle("hidden");
+        });
+      });
+      body.querySelectorAll("[data-cloze-rate]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pid = btn.getAttribute("data-cloze-rate");
+          const ok = btn.getAttribute("data-rate-ok") === "1";
+          USER_DATA.cpaClozeSelf[pid] = {
+            ok,
+            tier: st.clozeTier || "standard",
+            updated_at: new Date().toISOString().slice(0, 19).replace("T", " "),
+          };
+          saveStorageMap(STORAGE_KEYS.cpaClozeSelf, USER_DATA.cpaClozeSelf);
+          syncUnifiedLocalData();
+          bumpUnsavedChanges();
+          renderCpaNotes();
+          showToast(ok ? "✅ 已标记为「会了」" : "❌ 已标记为「忘了」，可在错题筛选中重点回看", ok ? "success" : "warn");
+        });
       });
     }
 
@@ -4195,7 +4873,8 @@
       USER_DATA.cpaNotesCustom[noteKey] = val;
       saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
       syncUnifiedLocalData();
-      if (st.noteEdition === "coach") renderMarkmapIntoSvg("cpa-markmap-svg", val, st.noteScope === "fullbook" ? 2 : 3);
+      bumpUnsavedChanges();
+      if (st.noteEdition === "coach") renderMarkmapIntoSvg("cpa-markmap-svg", transformMdForMarkmap(val), st.noteScope === "fullbook" ? 2 : 3);
       showToast("💾 结构化笔记已保存到本地浏览器（可在右上角「个人数据」统一导出）");
     });
     document.getElementById("cpa-note-download")?.addEventListener("click", () => {
@@ -4212,9 +4891,257 @@
       delete USER_DATA.cpaNotesCustom[noteKey];
       saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
       syncUnifiedLocalData();
+      bumpUnsavedChanges();
       renderCpaNotes();
       showToast("↩️ 已恢复为官方基准版本");
     });
+  }
+
+  function computeCpaSgdDiagnostics() {
+    const tmaps = buildCpaMaps();
+    const qs = enrichCpaList((DATA.cpaData && DATA.cpaData.questions) || [], tmaps);
+    const byCh = new Map();
+    for (const u of (DATA.cpaTax && DATA.cpaTax.l2_units) || []) {
+      byCh.set(u.id, {
+        chapter_id: u.id,
+        chapter_name: `${u.id} ${u.name}`,
+        short_name: u.name,
+        total_pts: 0,
+        q_cnt: 0,
+        ok_cnt: 0,
+        rev_cnt: 0,
+        stk_cnt: 0,
+        todo_cnt: 0,
+        hint_dep_cnt: 0,
+        multi_kp_cnt: 0,
+        multi_ok_cnt: 0,
+        loss_pressure: 0,
+        mastery_rate: 0,
+      });
+    }
+
+    let practiced = 0;
+    let independentOk = 0;
+    let hintDepTotal = 0;
+    for (const q of qs) {
+      const ch = byCh.get(q.l2_id);
+      if (!ch) continue;
+      const pts = Number(q.points || 0);
+      const st = PROGRESS.cpa[q.question_id] || "未练习";
+      const hRec = USER_DATA.cpaHintLog[q.question_id];
+      const maxHint = hRec ? Number(hRec.max_hint || 0) : 0;
+      const kpCount = Math.max((q.kp_ids || []).length, 1);
+
+      ch.total_pts += pts;
+      ch.q_cnt += 1;
+      if (kpCount >= 2) ch.multi_kp_cnt += 1;
+      if (st !== "未练习") practiced += 1;
+      if (maxHint > 0) {
+        ch.hint_dep_cnt += 1;
+        hintDepTotal += 1;
+      }
+
+      if (st === "已掌握") {
+        ch.ok_cnt += 1;
+        if (maxHint === 0) independentOk += 1;
+        if (kpCount >= 2) ch.multi_ok_cnt += 1;
+      } else if (st === "待二刷") {
+        ch.rev_cnt += 1;
+      } else if (st === "卡壳") {
+        ch.stk_cnt += 1;
+      } else {
+        ch.todo_cnt += 1;
+      }
+
+      let w = 0;
+      if (st === "卡壳") w = 1.0;
+      else if (st === "待二刷") w = 0.65;
+      else if (st === "已掌握" && maxHint > 0) w = 0.3;
+      else if (st === "未练习") w = 0.45;
+      ch.loss_pressure += pts * w;
+    }
+
+    const chapters = Array.from(byCh.values()).map((c) => {
+      c.mastery_rate = c.q_cnt ? Number(((c.ok_cnt / c.q_cnt) * 100).toFixed(1)) : 0;
+      c.loss_pressure = Number(c.loss_pressure.toFixed(1));
+      c.total_pts = Number(c.total_pts.toFixed(1));
+      return c;
+    });
+
+    const layerCounts = new Map(ERROR_LAYER_META.map((m) => [m.key, 0]));
+    for (const qid of Object.keys(USER_DATA.questionMeta || {})) {
+      const layers = getErrorLayers(qid);
+      for (const lk of layers) {
+        if (layerCounts.has(lk)) layerCounts.set(lk, layerCounts.get(lk) + 1);
+      }
+    }
+
+    const clozeEntries = Object.values(USER_DATA.cpaClozeSelf || {});
+    const clozeTotal = clozeEntries.length;
+    const clozeOk = clozeEntries.filter((x) => x && x.ok).length;
+
+    const totalQ = qs.length || 1;
+    return {
+      totalQ: qs.length,
+      practicedRate: Number(((practiced / totalQ) * 100).toFixed(1)),
+      independentRate: practiced ? Number(((independentOk / practiced) * 100).toFixed(1)) : 0,
+      hintDepRate: practiced ? Number(((hintDepTotal / practiced) * 100).toFixed(1)) : 0,
+      clozeRate: clozeTotal ? Number(((clozeOk / clozeTotal) * 100).toFixed(1)) : null,
+      clozeTotal,
+      chapters,
+      topBatch: chapters
+        .filter((c) => c.q_cnt > 0 && c.loss_pressure > 0)
+        .sort((a, b) => b.loss_pressure - a.loss_pressure)
+        .slice(0, 5),
+      layerStats: Array.from(layerCounts.entries()).map(([name, count]) => ({ name, count })),
+    };
+  }
+
+  function renderCpaSgd() {
+    const body = document.getElementById("cpa-tab-body");
+    if (!body || !DATA.cpaData) return;
+    const diag = computeCpaSgdDiagnostics();
+
+    body.innerHTML = `
+      <div class="info-banner" style="margin-bottom:14px;">
+        <strong>🧭 个人 SGD（失分梯度下降）诊断与靶向清零</strong>：结合「5 年真题考分权重 × 个人作答状态 × 提示依赖度 × 挖空自测」，帮你把有限时间优先投向<strong>高分值、高失分梯度</strong>的核心章节。
+      </div>
+      <div class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">已练题覆盖率</div><div class="kpi-value">${diag.practicedRate}%</div></div>
+        <div class="kpi-card"><div class="kpi-label">0提示独立掌握率</div><div class="kpi-value">${diag.independentRate}%</div></div>
+        <div class="kpi-card"><div class="kpi-label">提示依赖占比</div><div class="kpi-value">${diag.hintDepRate}%</div></div>
+        <div class="kpi-card"><div class="kpi-label">Cloze 2.0 记住率</div><div class="kpi-value">${diag.clozeRate !== null ? `${diag.clozeRate}% (${diag.clozeTotal}条)` : "待自测"}</div></div>
+      </div>
+
+      <div class="sgd-chart-grid">
+        <div class="card">
+          <h3 style="margin:0 0 8px;font-size:15px;">📊 30 章考分权重 × 掌握度四象限（点击气泡跳转刷题）</h3>
+          <div id="cpa-sgd-scatter" class="sgd-chart-box"></div>
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 8px;font-size:15px;">🧬 错因层级分布（点 / 线 / 面 / 态）</h3>
+          <div id="cpa-sgd-layers" class="sgd-chart-box"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:15.5px;">🎯 今日推荐 Mini-batch（Top 5 靶向清零章节）</h3>
+        ${
+          diag.topBatch.length
+            ? diag.topBatch
+                .map(
+                  (c, idx) => `
+              <div class="sgd-batch-card">
+                <div>
+                  <strong>#${idx + 1} ${esc(c.chapter_name)}</strong>
+                  <div class="muted" style="font-size:12.5px;margin-top:3px;">
+                    5年考分 <strong>${c.total_pts}</strong> 分（${c.q_cnt}项） ｜ 掌握率 <strong>${c.mastery_rate}%</strong> ｜ 🚩卡壳 ${c.stk_cnt} · 🔁二刷 ${c.rev_cnt} · ⬜未练 ${c.todo_cnt} · 失分梯度 <strong>${c.loss_pressure}</strong>
+                  </div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-ghost" data-jump-notes-ch="${esc(c.chapter_id)}">📝 查看本章笔记</button>
+                  <button type="button" class="btn btn-sm btn-primary" data-sgd-drill-ch="${esc(c.chapter_id)}">🎯 刷本章卡壳/未练</button>
+                </div>
+              </div>`
+                )
+                .join("")
+            : `<div class="empty-state">🎉 全书真题均已无卡壳/待二刷积压！</div>`
+        }
+      </div>
+    `;
+
+    body.querySelectorAll("[data-sgd-drill-ch]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const chId = btn.getAttribute("data-sgd-drill-ch");
+        const u = (DATA.cpaTax && DATA.cpaTax.l2_units || []).find((x) => x.id === chId);
+        STATE.cpa.tab = "prac";
+        STATE.cpa.prac.gran = "sub";
+        STATE.cpa.prac.mode = "stu";
+        STATE.cpa.prac.l1 = u ? u.l1_id : "ALL";
+        STATE.cpa.prac.l2 = chId;
+        STATE.cpa.prac.l3 = "ALL";
+        STATE.cpa.prac.statusFilter = "all";
+        STATE.cpa.prac.page = 1;
+        renderCpa();
+      });
+    });
+
+    const scatterEl = document.getElementById("cpa-sgd-scatter");
+    if (scatterEl && window.echarts) {
+      const chData = diag.chapters
+        .filter((c) => c.q_cnt > 0)
+        .map((c) => ({
+          name: c.chapter_name,
+          chapterId: c.chapter_id,
+          value: [c.total_pts, c.mastery_rate, Math.max(8, c.loss_pressure + 6)],
+          stk: c.stk_cnt,
+          rev: c.rev_cnt,
+          pressure: c.loss_pressure,
+        }));
+      const chart = window.echarts.init(scatterEl);
+      CHARTS.set("cpa-sgd-scatter", chart);
+      chart.setOption({
+        tooltip: {
+          trigger: "item",
+          formatter: (p) => {
+            const d = p.data;
+            return `<strong>${esc(d.name)}</strong><br/>5年考分：${d.value[0]} 分<br/>掌握率：${d.value[1]}%<br/>🚩卡壳 ${d.stk} · 🔁二刷 ${d.rev}<br/>失分梯度：${d.pressure}`;
+          },
+        },
+        grid: { left: 46, right: 20, top: 24, bottom: 40 },
+        xAxis: { name: "5年考分", nameLocation: "middle", nameGap: 24, type: "value" },
+        yAxis: { name: "掌握率(%)", min: 0, max: 100, type: "value" },
+        series: [
+          {
+            type: "scatter",
+            data: chData,
+            symbolSize: (val) => Math.min(36, Math.max(11, val[2] * 1.15)),
+            itemStyle: {
+              color: (p) => (p.data.value[0] >= 15 && p.data.value[1] < 60 ? "#dc2626" : "#2563eb"),
+              opacity: 0.78,
+            },
+          },
+        ],
+      });
+      chart.on("click", (params) => {
+        const chId = params?.data?.chapterId;
+        if (!chId) return;
+        const u = (DATA.cpaTax && DATA.cpaTax.l2_units || []).find((x) => x.id === chId);
+        STATE.cpa.tab = "prac";
+        STATE.cpa.prac.l1 = u ? u.l1_id : "ALL";
+        STATE.cpa.prac.l2 = chId;
+        STATE.cpa.prac.l3 = "ALL";
+        STATE.cpa.prac.page = 1;
+        renderCpa();
+      });
+    }
+
+    const layerEl = document.getElementById("cpa-sgd-layers");
+    if (layerEl && window.echarts) {
+      const totalTagged = diag.layerStats.reduce((s, x) => s + x.count, 0);
+      if (totalTagged === 0) {
+        layerEl.innerHTML = `<div class="empty-state" style="margin-top:80px;">暂无归因层级标记。<br/>在做题笔记框中点击「点 / 线 / 面 / 态」标签即可自动生成诊断分布。</div>`;
+      } else {
+        const chart = window.echarts.init(layerEl);
+        CHARTS.set("cpa-sgd-layers", chart);
+        chart.setOption({
+          tooltip: { trigger: "axis" },
+          grid: { left: 90, right: 24, top: 18, bottom: 28 },
+          xAxis: { type: "value", minInterval: 1 },
+          yAxis: {
+            type: "category",
+            data: diag.layerStats.map((x) => x.name),
+          },
+          series: [
+            {
+              type: "bar",
+              data: diag.layerStats.map((x) => x.count),
+              itemStyle: { color: "#f59e0b", borderRadius: [0, 6, 6, 0] },
+            },
+          ],
+        });
+      }
+    }
   }
 
   function setMarkmapFold(mm, foldLevel) {
@@ -4245,7 +5172,7 @@
         svgEl.innerHTML = "";
         window.__gteduMarkmap = window.markmap.Markmap.create(
           svgEl,
-          { initialExpandLevel, autoFit: true },
+          { initialExpandLevel, autoFit: true, maxWidth: 440, spacingVertical: 10 },
           root
         );
         return;
@@ -4473,6 +5400,11 @@
 
     if (ttlEl) ttlEl.textContent = title || "真题精准直达";
     if (subEl) subEl.textContent = `原位弹窗精览（点击右上角或卡片按钮可全屏定位至分层分类主考点）`;
+    STATE.cpa._lastModal = { qids, title };
+    const stuBtn = document.getElementById("qmodal-stu-toggle");
+    if (stuBtn) {
+      stuBtn.textContent = STATE.cpa.qmodalStuMode ? "🧑‍🎓 自练遮答案：开" : "🧑‍🏫 全透视模式：开";
+    }
 
     const matched = idList.map((id) => qLookup[id]).filter(Boolean);
     if (fsBtn) {
@@ -4490,14 +5422,23 @@
       bodyEl.innerHTML = matched
         .map((q) => {
           const curSt = PROGRESS.cpa[q.question_id] || "未练习";
+          const extras = cpaCardExtrasHtml(q, tmaps, parentMap, STATE.cpa.qmodalStuMode ? "stu" : "coach");
+          const bodyHtml = STATE.cpa.qmodalStuMode
+            ? `
+              ${buildCompactHintBarHtml(q, tmaps)}
+              <details class="inner-fold">
+                <summary>🔍 做完后展开答案、详解原页与教材归属</summary>
+                <div class="inner-fold-body">${extras}</div>
+              </details>`
+            : extras;
           return `
-            <div class="q-card" style="margin-bottom:14px;">
+            <div class="q-card" data-cpa-qid="${esc(q.question_id)}" style="margin-bottom:14px;">
               <div class="q-header" style="justify-content:space-between;">
                 <div>${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span></div>
                 <button type="button" class="btn btn-sm btn-ghost" data-fullscreen-qid="${esc(q.question_id)}">⛶ 全屏定位至分层分类</button>
               </div>
               <div class="readable-text">${esc(q.stem)}</div>
-              ${cpaCardExtrasHtml(q, tmaps, parentMap, "stu")}
+              ${bodyHtml}
               ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
             </div>`;
         })
@@ -4519,12 +5460,15 @@
     const noteCount = Object.values(USER_DATA.questionNotes || {}).filter((v) => String(v).trim()).length;
     const ovCount = Object.keys(USER_DATA.cpaKpOverrides || {}).length;
     const customNoteCount = Object.keys(USER_DATA.cpaNotesCustom || {}).length;
+    const hintCount = Object.keys(USER_DATA.cpaHintLog || {}).length;
+    const clozeCount = Object.keys(USER_DATA.cpaClozeSelf || {}).length;
 
     statsEl.innerHTML = `
       <div class="data-stat-box"><div class="data-stat-num">${doneCount}</div><div class="data-stat-label">已标记题目/例题</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${noteCount}</div><div class="data-stat-label">题目感悟笔记</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${ovCount}</div><div class="data-stat-label">微调归属知识点</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${customNoteCount}</div><div class="data-stat-label">已编辑结构化笔记</div></div>
+      <div class="data-stat-box"><div class="data-stat-num">${hintCount} / ${clozeCount}</div><div class="data-stat-label">提示轨迹 / 挖空自测</div></div>
     `;
     modal.classList.remove("hidden");
   }
@@ -4536,7 +5480,23 @@
       b.addEventListener("click", () => switchSubject(b.getAttribute("data-subject")));
     });
 
+    document.addEventListener("focusin", (e) => {
+      const ta = e.target && e.target.closest ? e.target.closest(".qnote-textarea") : null;
+      if (ta) {
+        document.querySelectorAll(".qnote-textarea.is-expanded").forEach((el) => {
+          if (el !== ta) el.classList.remove("is-expanded");
+        });
+        ta.classList.add("is-expanded");
+      }
+    });
+
     document.addEventListener("click", (e) => {
+      const activeNoteBox = e.target.closest ? e.target.closest(".cpa-note-box") : null;
+      document.querySelectorAll(".qnote-textarea.is-expanded").forEach((el) => {
+        if ((!activeNoteBox || !activeNoteBox.contains(el)) && document.activeElement !== el) {
+          el.classList.remove("is-expanded");
+        }
+      });
       if (!e.target.closest(".gtedu-combo")) {
         document.querySelectorAll(".gtedu-combo-pop").forEach((p) => p.classList.add("hidden"));
       }
@@ -4555,6 +5515,80 @@
         openQuestionModal(jumpBtn.getAttribute("data-jump-qids"), jumpBtn.getAttribute("data-jump-title"));
         return;
       }
+      const jumpNotesBtn = e.target.closest("[data-jump-notes-ch]");
+      if (jumpNotesBtn) {
+        const chId = jumpNotesBtn.getAttribute("data-jump-notes-ch");
+        document.getElementById("question-modal")?.classList.add("hidden");
+        STATE.subject = "cpa";
+        STATE.cpa.tab = "notes";
+        STATE.cpa.noteScope = chId;
+        renderCpa();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+      const toggleHintBtn = e.target.closest("[data-toggle-hint]");
+      if (toggleHintBtn && DATA.cpaData) {
+        const qid = toggleHintBtn.getAttribute("data-toggle-hint");
+        const kind = toggleHintBtn.getAttribute("data-hint-kind");
+        const curUi = STATE.cpa.hintUi[qid] || { h1: false, h2: false, eye: false };
+        curUi[kind] = !curUi[kind];
+        STATE.cpa.hintUi[qid] = curUi;
+        if (kind === "h1" && curUi.h1) recordHintUnlockLocal(qid, 1, false);
+        if (kind === "h2" && curUi.h2) recordHintUnlockLocal(qid, 2, false);
+        const q = (DATA.cpaData.questions || []).find((x) => x.question_id === qid);
+        const wrap = toggleHintBtn.closest(`[data-hint-wrap="${CSS.escape(qid)}"]`);
+        if (q && wrap) {
+          wrap.outerHTML = buildCompactHintBarHtml(q, buildCpaMaps());
+        }
+        return;
+      }
+      const saveEyeBtn = e.target.closest("[data-save-eye]");
+      if (saveEyeBtn) {
+        const qid = saveEyeBtn.getAttribute("data-save-eye");
+        const wrap = saveEyeBtn.closest(`[data-hint-wrap="${CSS.escape(qid)}"]`);
+        const inp = wrap?.querySelector(`[data-eye-input="${CSS.escape(qid)}"]`);
+        const txt = (inp?.value || "").trim();
+        if (!txt) {
+          showToast("请先输入一句你的第一眼判断", "warn");
+          return;
+        }
+        const prev = (USER_DATA.questionNotes[qid] || "").trim();
+        const eyeLine = `[第一眼题眼] ${txt}`;
+        const nextVal = prev ? (prev.includes(eyeLine) ? prev : `${prev}\n\n${eyeLine}`) : eyeLine;
+        USER_DATA.questionNotes[qid] = nextVal;
+        saveStorageMap(STORAGE_KEYS.notes, USER_DATA.questionNotes);
+        document.querySelectorAll(`[data-qnote-input="${CSS.escape(qid)}"]`).forEach((el) => {
+          el.value = nextVal;
+        });
+        recordHintUnlockLocal(qid, 0, true);
+        if (inp) inp.value = "";
+        showToast("✍️ 已存入笔记并记录题眼", "success");
+        return;
+      }
+      const errBtn = e.target.closest("[data-err-toggle]");
+      if (errBtn) {
+        const qid = errBtn.getAttribute("data-err-toggle");
+        const key = errBtn.getAttribute("data-err-key");
+        const cur = new Set(getErrorLayers(qid));
+        if (cur.has(key)) cur.delete(key);
+        else cur.add(key);
+        USER_DATA.questionMeta[qid] = { ...(USER_DATA.questionMeta[qid] || {}), error_layers: Array.from(cur) };
+        saveStorageMap(STORAGE_KEYS.questionMeta, USER_DATA.questionMeta);
+        syncUnifiedLocalData();
+        bumpUnsavedChanges();
+        errBtn.classList.toggle("active", cur.has(key));
+        return;
+      }
+      const rawAnsBtn = e.target.closest("[data-toggle-raw-ans]");
+      if (rawAnsBtn) {
+        const qid = rawAnsBtn.getAttribute("data-toggle-raw-ans");
+        const wrap = rawAnsBtn.closest(`[data-ans-wrap="${CSS.escape(qid)}"]`);
+        if (wrap) {
+          wrap.querySelector(`[data-ans-card="${CSS.escape(qid)}"]`)?.classList.toggle("hidden");
+          wrap.querySelector(`[data-ans-raw="${CSS.escape(qid)}"]`)?.classList.toggle("hidden");
+        }
+        return;
+      }
       const saveNoteBtn = e.target.closest("[data-save-qnote]");
       if (saveNoteBtn) {
         const qid = saveNoteBtn.getAttribute("data-save-qnote");
@@ -4567,6 +5601,8 @@
           });
           saveStorageMap(STORAGE_KEYS.notes, USER_DATA.questionNotes);
           syncUnifiedLocalData();
+          bumpUnsavedChanges();
+          ta.classList.remove("is-expanded");
           showToast("💾 题目笔记已保存", "success");
         }
         return;
@@ -4787,6 +5823,12 @@
       }
     });
 
+    document.getElementById("qmodal-stu-toggle")?.addEventListener("click", () => {
+      STATE.cpa.qmodalStuMode = !STATE.cpa.qmodalStuMode;
+      const last = STATE.cpa._lastModal;
+      if (last) openQuestionModal(last.qids, last.title);
+    });
+
     document.getElementById("btn-personal-data")?.addEventListener("click", openPersonalDataModal);
 
     document.getElementById("btn-export-unified")?.addEventListener("click", () => {
@@ -4799,8 +5841,11 @@
           cpa_ex: PROGRESS.cpaEx,
         },
         question_notes: USER_DATA.questionNotes,
+        question_meta: USER_DATA.questionMeta,
         cpa_kp_overrides: USER_DATA.cpaKpOverrides,
         cpa_notes_custom: USER_DATA.cpaNotesCustom,
+        cpa_hint_log: USER_DATA.cpaHintLog,
+        cpa_cloze_self: USER_DATA.cpaClozeSelf,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
       const url = URL.createObjectURL(blob);
@@ -4809,49 +5854,119 @@
       a.download = `gtedu_user_data_${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
+      USER_DATA.backupMeta = {
+        last_export_at: new Date().toISOString(),
+        unsaved_changes: 0,
+      };
+      saveStorageMap(STORAGE_KEYS.backupMeta, USER_DATA.backupMeta);
+      updatePersonalDataBadge();
       showToast("💾 已导出统一个人数据备份 JSON");
     });
 
     const impInput = document.getElementById("input-import-unified");
     if (impInput) {
+      const mergeProgressMap = (cur, inc) => {
+        const out = { ...(cur || {}) };
+        for (const [k, v] of Object.entries(inc || {})) {
+          if (v && (!out[k] || out[k] === "未练习")) out[k] = v;
+        }
+        return out;
+      };
+      const mergeStrMap = (cur, inc) => {
+        const out = { ...(cur || {}) };
+        for (const [k, v] of Object.entries(inc || {})) {
+          const sv = String(v || "").trim();
+          const cv = String(out[k] || "").trim();
+          if (!sv) continue;
+          if (!cv) out[k] = v;
+          else if (sv !== cv && !cv.includes(sv)) out[k] = `${cv}\n\n${sv}`;
+        }
+        return out;
+      };
+
       impInput.addEventListener("change", () => {
         const file = impInput.files && impInput.files[0];
         if (!file) return;
+        const modeEl = document.querySelector("input[name='import-mode']:checked");
+        const isMerge = !modeEl || modeEl.value === "merge";
         const reader = new FileReader();
         reader.onload = () => {
           try {
             const parsed = JSON.parse(String(reader.result || "{}"));
             const prog = parsed.progress || parsed;
             if (prog.gk && typeof prog.gk === "object") {
-              PROGRESS.gk = prog.gk;
+              PROGRESS.gk = isMerge ? mergeProgressMap(PROGRESS.gk, prog.gk) : prog.gk;
               saveStorageMap(STORAGE_KEYS.gk, PROGRESS.gk);
             }
             if (prog.cpa && typeof prog.cpa === "object") {
-              PROGRESS.cpa = prog.cpa;
+              PROGRESS.cpa = isMerge ? mergeProgressMap(PROGRESS.cpa, prog.cpa) : prog.cpa;
               saveStorageMap(STORAGE_KEYS.cpa, PROGRESS.cpa);
             }
             if (prog.cpa_ex && typeof prog.cpa_ex === "object") {
-              PROGRESS.cpaEx = prog.cpa_ex;
+              PROGRESS.cpaEx = isMerge ? mergeProgressMap(PROGRESS.cpaEx, prog.cpa_ex) : prog.cpa_ex;
               saveStorageMap(STORAGE_KEYS.cpaEx, PROGRESS.cpaEx);
             }
             if (parsed.question_notes && typeof parsed.question_notes === "object") {
-              USER_DATA.questionNotes = parsed.question_notes;
+              USER_DATA.questionNotes = isMerge
+                ? mergeStrMap(USER_DATA.questionNotes, parsed.question_notes)
+                : parsed.question_notes;
               saveStorageMap(STORAGE_KEYS.notes, USER_DATA.questionNotes);
             }
+            if (parsed.question_meta && typeof parsed.question_meta === "object") {
+              if (isMerge) {
+                for (const [k, v] of Object.entries(parsed.question_meta)) {
+                  const curL = getErrorLayers(k);
+                  const incL = Array.isArray(v?.error_layers) ? v.error_layers : [];
+                  USER_DATA.questionMeta[k] = {
+                    ...(USER_DATA.questionMeta[k] || {}),
+                    ...(v || {}),
+                    error_layers: Array.from(new Set([...curL, ...incL])),
+                  };
+                }
+              } else {
+                USER_DATA.questionMeta = parsed.question_meta;
+              }
+              saveStorageMap(STORAGE_KEYS.questionMeta, USER_DATA.questionMeta);
+            }
             if (parsed.cpa_kp_overrides && typeof parsed.cpa_kp_overrides === "object") {
-              USER_DATA.cpaKpOverrides = parsed.cpa_kp_overrides;
+              USER_DATA.cpaKpOverrides = isMerge
+                ? { ...USER_DATA.cpaKpOverrides, ...parsed.cpa_kp_overrides }
+                : parsed.cpa_kp_overrides;
               saveStorageMap(STORAGE_KEYS.kpOverrides, USER_DATA.cpaKpOverrides);
             }
             if (parsed.cpa_notes_custom && typeof parsed.cpa_notes_custom === "object") {
-              USER_DATA.cpaNotesCustom = parsed.cpa_notes_custom;
+              USER_DATA.cpaNotesCustom = isMerge
+                ? { ...USER_DATA.cpaNotesCustom, ...parsed.cpa_notes_custom }
+                : parsed.cpa_notes_custom;
               saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
+            }
+            if (parsed.cpa_hint_log && typeof parsed.cpa_hint_log === "object") {
+              if (isMerge) {
+                for (const [k, v] of Object.entries(parsed.cpa_hint_log)) {
+                  const cur = USER_DATA.cpaHintLog[k] || {};
+                  USER_DATA.cpaHintLog[k] = {
+                    max_hint: Math.max(Number(cur.max_hint || 0), Number(v?.max_hint || 0)),
+                    wrote_eye: Boolean(cur.wrote_eye) || Boolean(v?.wrote_eye),
+                    updated_at: v?.updated_at || cur.updated_at || "",
+                  };
+                }
+              } else {
+                USER_DATA.cpaHintLog = parsed.cpa_hint_log;
+              }
+              saveStorageMap(STORAGE_KEYS.cpaHintLog, USER_DATA.cpaHintLog);
+            }
+            if (parsed.cpa_cloze_self && typeof parsed.cpa_cloze_self === "object") {
+              USER_DATA.cpaClozeSelf = isMerge
+                ? { ...USER_DATA.cpaClozeSelf, ...parsed.cpa_cloze_self }
+                : parsed.cpa_cloze_self;
+              saveStorageMap(STORAGE_KEYS.cpaClozeSelf, USER_DATA.cpaClozeSelf);
             }
             syncUnifiedLocalData();
             openPersonalDataModal();
             switchSubject(STATE.subject);
-            showToast("✅ 个人数据已成功恢复");
+            showToast(isMerge ? "🛡️ 个人数据已智能无损合并" : "✅ 个人数据已完全覆盖恢复", "success");
           } catch (_) {
-            showToast("❌ 导入失败：请确认选择的是有效的个人数据 JSON 文件");
+            showToast("❌ 导入失败：请确认选择的是有效的个人数据 JSON 文件", "error");
           } finally {
             impInput.value = "";
           }
@@ -4866,14 +5981,23 @@
       PROGRESS.cpa = {};
       PROGRESS.cpaEx = {};
       USER_DATA.questionNotes = {};
+      USER_DATA.questionMeta = {};
       USER_DATA.cpaKpOverrides = {};
       USER_DATA.cpaNotesCustom = {};
+      USER_DATA.cpaHintLog = {};
+      USER_DATA.cpaClozeSelf = {};
+      USER_DATA.backupMeta = { last_export_at: null, unsaved_changes: 0 };
       saveStorageMap(STORAGE_KEYS.gk, {});
       saveStorageMap(STORAGE_KEYS.cpa, {});
       saveStorageMap(STORAGE_KEYS.cpaEx, {});
       saveStorageMap(STORAGE_KEYS.notes, {});
+      saveStorageMap(STORAGE_KEYS.questionMeta, {});
       saveStorageMap(STORAGE_KEYS.kpOverrides, {});
       saveStorageMap(STORAGE_KEYS.cpaNotesCustom, {});
+      saveStorageMap(STORAGE_KEYS.cpaHintLog, {});
+      saveStorageMap(STORAGE_KEYS.cpaClozeSelf, {});
+      saveStorageMap(STORAGE_KEYS.backupMeta, USER_DATA.backupMeta);
+      updatePersonalDataBadge();
       syncUnifiedLocalData();
       openPersonalDataModal();
       switchSubject(STATE.subject);
@@ -4891,6 +6015,7 @@
       if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">图表引擎加载失败，请刷新页面重试。</span>`;
       return;
     }
+    updatePersonalDataBadge();
     bindGlobalEvents();
     switchSubject(STATE.subject);
   }
