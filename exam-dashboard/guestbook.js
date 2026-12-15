@@ -336,7 +336,9 @@
     list.querySelectorAll("[data-reply-msg]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (!gbState.user) {
-          toast("请先在上方登录或注册昵称后再回复", "warn");
+          toast("请先在下方登录或注册昵称后再回复", "warn");
+          const authBox = document.getElementById("gb-auth-box");
+          authBox?.scrollIntoView({ behavior: "smooth", block: "nearest" });
           document.getElementById("gb-username")?.focus();
           return;
         }
