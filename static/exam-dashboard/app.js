@@ -18,6 +18,7 @@
     questionMeta: "gtedu_question_meta_v1",
     cpaHintLog: "gtedu_cpa_hint_log_v1",
     cpaClozeSelf: "gtedu_cpa_cloze_self_v1",
+    cpaAnnotations: "gtedu_cpa_annotations_v1",
     backupMeta: "gtedu_backup_meta_v1",
     unified: "gtedu_user_data_v2",
   };
@@ -104,8 +105,12 @@
     questionMeta: loadStorageMap(STORAGE_KEYS.questionMeta),
     cpaHintLog: loadStorageMap(STORAGE_KEYS.cpaHintLog),
     cpaClozeSelf: loadStorageMap(STORAGE_KEYS.cpaClozeSelf),
+    cpaAnnotations: loadStorageMap(STORAGE_KEYS.cpaAnnotations),
     backupMeta: loadStorageMap(STORAGE_KEYS.backupMeta),
   };
+
+  const ANNOT_TEXT_REGISTRY = new Map();
+  let ACTIVE_CPA_PRAC_REFRESH = null;
 
   const CHARTS = new Map();
 
@@ -127,6 +132,7 @@
         dL2: null,
         dL3: null,
         chartKind: "pie",
+        tableSort: { col: "pct", dir: "desc" },
         sort: "时间：最新优先",
         seed: 42,
         onlyAn: false,
@@ -167,6 +173,7 @@
         dL2: null,
         dL3: null,
         chartKind: "pie",
+        tableSort: { col: "pct", dir: "desc" },
         sort: "时间：最新优先",
         seed: 42,
         page: 1,
@@ -205,6 +212,7 @@
       mmFullscreen: false,
       clozeTier: "standard",
       clozeFilter: "all",
+      examMapSort: { col: "chapter", dir: "asc" },
       hintUi: {},
     },
   };
@@ -333,12 +341,35 @@
   function parseSectionOrder(secId, secText) {
     const mId = String(secId || "").match(/-S(\d+)/i);
     if (mId) return parseInt(mId[1], 10);
-    const mCn = String(secText || "").match(/第([零〇一二两三四五六七八九十百\d]+)节/);
+    const txt = String(secText || "");
+    const mCn = txt.match(/第\s*([零〇一二两三四五六七八九十百\d]+)\s*节/);
     if (mCn) {
       const n = cnNumToInt(mCn[1]);
       if (!Number.isNaN(n)) return n;
     }
+    const mLead = txt.match(/^\s*([零〇一二两三四五六七八九十百\d]+)\s*[、.．]/);
+    if (mLead) {
+      const n = cnNumToInt(mLead[1]);
+      if (!Number.isNaN(n)) return n;
+    }
     return 9999;
+  }
+
+  function renderSortTh(label, colKey, sortState, attrName, extraCls = "", extraStyle = "") {
+    const isActive = sortState && sortState.col === colKey;
+    const ind = isActive ? (sortState.dir === "asc" ? "▲" : "▼") : "⇅";
+    const cls = ["sortable-th", extraCls].filter(Boolean).join(" ");
+    const styleAttr = extraStyle ? ` style="${extraStyle}"` : "";
+    return `<th class="${cls}" ${attrName}="${esc(colKey)}"${styleAttr}>${esc(label)}<span class="sort-ind${isActive ? " active" : ""}">${ind}</span></th>`;
+  }
+
+  function toggleTableSort(sortState, colKey, defaultDir = "desc") {
+    if (sortState.col === colKey) {
+      sortState.dir = sortState.dir === "asc" ? "desc" : "asc";
+    } else {
+      sortState.col = colKey;
+      sortState.dir = defaultDir;
+    }
   }
 
   const GK_NATIONAL_ORDER = [
@@ -438,7 +469,7 @@
     return `
       <div class="cpa-note-box" style="margin-top:10px;padding:10px 12px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
-          <strong style="font-size:13px;">✏️ 个人感悟与错因笔记（本地保存）</strong>
+          <strong style="font-size:13px;">✏️ 个人感悟笔记</strong>
           <button type="button" class="btn btn-sm btn-ghost" data-save-qnote="${esc(itemId)}">💾 保存笔记</button>
         </div>
         <div class="error-layer-chips" data-err-group="${esc(itemId)}">
@@ -454,30 +485,527 @@
   }
 
   // -------------------------------------------------------------------------
+  // CPA CBT-Style Text Highlight & Objective Option Strikethrough Engine
+  // -------------------------------------------------------------------------
+
+  function getCpaAnnot(qid) {
+    const rec = USER_DATA.cpaAnnotations && USER_DATA.cpaAnnotations[qid];
+    if (!rec || typeof rec !== "object") return { highlights: [], struckOptions: [] };
+    return {
+      highlights: Array.isArray(rec.highlights) ? rec.highlights : [],
+      struckOptions: Array.isArray(rec.struckOptions)
+        ? rec.struckOptions
+        : Array.isArray(rec.struck_options)
+          ? rec.struck_options
+          : [],
+    };
+  }
+
+  function saveCpaAnnot(qid, rec) {
+    const hl = Array.isArray(rec.highlights) ? rec.highlights : [];
+    const st = Array.isArray(rec.struckOptions) ? rec.struckOptions : [];
+    if (!hl.length && !st.length) {
+      delete USER_DATA.cpaAnnotations[qid];
+    } else {
+      USER_DATA.cpaAnnotations[qid] = { highlights: hl, struckOptions: st };
+    }
+    saveStorageMap(STORAGE_KEYS.cpaAnnotations, USER_DATA.cpaAnnotations);
+    syncUnifiedLocalData();
+    bumpUnsavedChanges();
+  }
+
+  function normalizeHighlightRanges(rawHighlights, fullText) {
+    const text = String(fullText || "");
+    const len = text.length;
+    if (!len || !Array.isArray(rawHighlights) || !rawHighlights.length) return [];
+    const intervals = [];
+    for (const item of rawHighlights) {
+      if (typeof item === "string" && item.trim()) {
+        let idx = text.indexOf(item);
+        while (idx !== -1) {
+          intervals.push({ start: idx, end: idx + item.length });
+          idx = text.indexOf(item, idx + item.length);
+        }
+      } else if (item && typeof item === "object") {
+        let s = Number(item.start);
+        let e = Number(item.end);
+        if (!Number.isFinite(s) || !Number.isFinite(e)) continue;
+        s = Math.max(0, Math.min(len, Math.floor(s)));
+        e = Math.max(0, Math.min(len, Math.floor(e)));
+        if (e > s) intervals.push({ start: s, end: e });
+      }
+    }
+    if (!intervals.length) return [];
+    intervals.sort((a, b) => a.start - b.start || a.end - b.end);
+    const merged = [intervals[0]];
+    for (let i = 1; i < intervals.length; i++) {
+      const prev = merged[merged.length - 1];
+      const cur = intervals[i];
+      if (cur.start <= prev.end) {
+        prev.end = Math.max(prev.end, cur.end);
+      } else {
+        merged.push(cur);
+      }
+    }
+    return merged.map((r) => ({ start: r.start, end: r.end, text: text.slice(r.start, r.end) }));
+  }
+
+  function addHighlightRange(qid, start, end, fullText) {
+    if (end <= start) return;
+    const cur = getCpaAnnot(qid);
+    const ranges = normalizeHighlightRanges([...cur.highlights, { start, end }], fullText);
+    saveCpaAnnot(qid, { highlights: ranges, struckOptions: cur.struckOptions });
+    refreshAnnotBoxesForQid(qid);
+  }
+
+  function removeHighlightRange(qid, start, end, fullText) {
+    if (end <= start) return;
+    const cur = getCpaAnnot(qid);
+    const existing = normalizeHighlightRanges(cur.highlights, fullText);
+    const next = [];
+    for (const r of existing) {
+      if (r.end <= start || r.start >= end) {
+        next.push(r);
+      } else {
+        if (r.start < start) next.push({ start: r.start, end: start });
+        if (r.end > end) next.push({ start: end, end: r.end });
+      }
+    }
+    const merged = normalizeHighlightRanges(next, fullText);
+    saveCpaAnnot(qid, { highlights: merged, struckOptions: cur.struckOptions });
+    refreshAnnotBoxesForQid(qid);
+  }
+
+  function toggleStruckOption(qid, optLetter) {
+    const cur = getCpaAnnot(qid);
+    const set = new Set(cur.struckOptions);
+    if (set.has(optLetter)) set.delete(optLetter);
+    else set.add(optLetter);
+    saveCpaAnnot(qid, { highlights: cur.highlights, struckOptions: Array.from(set).sort() });
+    refreshAnnotBoxesForQid(qid);
+  }
+
+  function clearCpaAnnot(qid) {
+    saveCpaAnnot(qid, { highlights: [], struckOptions: [] });
+    refreshAnnotBoxesForQid(qid);
+    showToast("🗑️ 已清空本题机考标注");
+  }
+
+  function renderHighlightedSliceHtml(sliceText, sliceStart, ranges) {
+    const sliceEnd = sliceStart + sliceText.length;
+    if (!ranges.length) return esc(sliceText);
+    let out = "";
+    let cursor = sliceStart;
+    for (const r of ranges) {
+      if (r.end <= sliceStart) continue;
+      if (r.start >= sliceEnd) break;
+      const segStart = Math.max(sliceStart, r.start);
+      const segEnd = Math.min(sliceEnd, r.end);
+      if (segStart > cursor) {
+        out += esc(sliceText.slice(cursor - sliceStart, segStart - sliceStart));
+      }
+      out += `<mark class="cpa-cbt-mark" data-mark-start="${r.start}" data-mark-end="${r.end}" title="点击取消此高亮">${esc(sliceText.slice(segStart - sliceStart, segEnd - sliceStart))}</mark>`;
+      cursor = segEnd;
+    }
+    if (cursor < sliceEnd) {
+      out += esc(sliceText.slice(cursor - sliceStart));
+    }
+    return out;
+  }
+
+  function buildAnnotatableInnerHtml(qid, rawText, qtype) {
+    const text = String(rawText || "");
+    const annot = getCpaAnnot(qid);
+    const ranges = normalizeHighlightRanges(annot.highlights, text);
+    const struckSet = new Set(annot.struckOptions);
+    const isObj = qtype === "单选" || qtype === "多选";
+
+    let bodyHtml = "";
+    if (isObj) {
+      const lines = text.split("\n");
+      const stemSegs = [];
+      const optSegs = [];
+      let offset = 0;
+      let seenOpt = false;
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i];
+        const m = ln.match(/^\s*([A-F])\s*[.．、）)]/);
+        if (m) {
+          seenOpt = true;
+          // Detect multiple inline options on the same line (e.g. "A.xxx  B.yyy  C.zzz  D.www")
+          const inlineRe = /(?:^|[\s\u3000]+)([A-F]\s*[.．、）)])/g;
+          const splits = [];
+          let im;
+          while ((im = inlineRe.exec(ln)) !== null) {
+            const optToken = im[1];
+            const letter = optToken[0];
+            const optStart = im.index + (im[0].length - optToken.length);
+            if (!splits.length || letter.charCodeAt(0) > splits[splits.length - 1].letter.charCodeAt(0)) {
+              splits.push({ letter, optStart });
+            }
+          }
+          if (splits.length > 1) {
+            for (let k = 0; k < splits.length; k++) {
+              const sIdx = splits[k].optStart;
+              const eIdx = k + 1 < splits.length ? splits[k + 1].optStart : ln.length;
+              const rawSeg = ln.slice(sIdx, eIdx).replace(/[\s\u3000]+$/, "");
+              optSegs.push({ letter: splits[k].letter, text: rawSeg, start: offset + sIdx });
+            }
+          } else {
+            const leadWs = ln.length - ln.trimStart().length;
+            optSegs.push({ letter: m[1], text: ln.slice(leadWs), start: offset + leadWs });
+          }
+        } else if (seenOpt && optSegs.length && ln.trim()) {
+          // Multi-line continuation of previous option
+          optSegs[optSegs.length - 1].text += "\n" + ln;
+        } else if (!seenOpt) {
+          stemSegs.push({ text: ln, start: offset });
+        } else {
+          optSegs.push({ letter: "", text: ln, start: offset });
+        }
+        offset += ln.length + 1;
+      }
+
+      if (optSegs.some((o) => o.letter)) {
+        const stemText = stemSegs.map((s) => s.text).join("\n");
+        const stemStart = stemSegs.length ? stemSegs[0].start : 0;
+        const stemHtml = stemText
+          ? `<div class="cpa-stem-text" data-annot-slice-start="${stemStart}">${renderHighlightedSliceHtml(stemText, stemStart, ranges)}</div>`
+          : "";
+        const optsHtml = optSegs
+          .map((o) => {
+            if (!o.letter) {
+              return `<div class="cpa-stem-text" data-annot-slice-start="${o.start}">${renderHighlightedSliceHtml(o.text, o.start, ranges)}</div>`;
+            }
+            const isStruck = struckSet.has(o.letter);
+            return `
+              <div class="cpa-opt-row ${isStruck ? "cpa-opt-struck" : ""}" data-opt-letter="${esc(o.letter)}">
+                <button type="button" class="cpa-opt-strike-btn" data-toggle-strike="${esc(qid)}" data-opt="${esc(o.letter)}" title="${isStruck ? "点击恢复此选项" : "点击划除排除此选项"}">${isStruck ? "↩" : "✕"}</button>
+                <span class="cpa-opt-text" data-annot-slice-start="${o.start}">${renderHighlightedSliceHtml(o.text, o.start, ranges)}</span>
+              </div>`;
+          })
+          .join("");
+        bodyHtml = `${stemHtml}<div class="cpa-opt-list">${optsHtml}</div>`;
+      } else {
+        bodyHtml = `<div class="cpa-stem-text" data-annot-slice-start="0">${renderHighlightedSliceHtml(text, 0, ranges)}</div>`;
+      }
+    } else {
+      bodyHtml = `<div class="cpa-stem-text" data-annot-slice-start="0">${renderHighlightedSliceHtml(text, 0, ranges)}</div>`;
+    }
+
+    const hasAny = ranges.length > 0 || struckSet.size > 0;
+    const statParts = [];
+    if (ranges.length) statParts.push(`🟡 高亮 ${ranges.length} 处`);
+    if (struckSet.size) statParts.push(`✕ 已排除 ${Array.from(struckSet).sort().join("/")}`);
+    const headHtml = hasAny
+      ? `<div class="cpa-annot-head">
+          <span>✍️ 机考标注：${esc(statParts.join(" · "))}（划选文字可高亮，点击黄条取消）</span>
+          <div class="cpa-annot-head-actions">
+            <button type="button" class="cpa-annot-clear-btn" data-clear-annot="${esc(qid)}">🗑️ 清空标注</button>
+          </div>
+        </div>`
+      : "";
+
+    return `${headHtml}${bodyHtml}`;
+  }
+
+  function renderAnnotatableCpaStemHtml(qid, rawText, qtype = "") {
+    const text = String(rawText || "");
+    if (!qid) return `<div class="readable-text">${esc(text)}</div>`;
+    ANNOT_TEXT_REGISTRY.set(qid, { text, qtype });
+    return `<div class="cpa-annot-box" data-annot-qid="${esc(qid)}" data-annot-qtype="${esc(qtype)}">${buildAnnotatableInnerHtml(qid, text, qtype)}</div>`;
+  }
+
+  function refreshAnnotBoxesForQid(qid) {
+    const reg = ANNOT_TEXT_REGISTRY.get(qid);
+    if (!reg) return;
+    document.querySelectorAll(`.cpa-annot-box[data-annot-qid="${CSS.escape(qid)}"]`).forEach((box) => {
+      const qt = box.getAttribute("data-annot-qtype") || reg.qtype || "";
+      box.innerHTML = buildAnnotatableInnerHtml(qid, reg.text, qt);
+    });
+  }
+
+  let _cbtToolbarEl = null;
+  let _cbtPendingSel = null;
+
+  function hideCbtToolbar() {
+    if (_cbtToolbarEl) _cbtToolbarEl.classList.add("hidden");
+    _cbtPendingSel = null;
+  }
+
+  function ensureCbtToolbar() {
+    if (_cbtToolbarEl) return _cbtToolbarEl;
+    const el = document.createElement("div");
+    el.id = "cpa-cbt-toolbar";
+    el.className = "cpa-cbt-toolbar hidden";
+    el.innerHTML = `
+      <button type="button" data-cbt-act="highlight">🟡 标记高亮</button>
+      <button type="button" data-cbt-act="unhighlight">🧹 取消高亮</button>
+    `;
+    el.addEventListener("mousedown", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const btn = ev.target.closest("[data-cbt-act]");
+      if (!btn || !_cbtPendingSel) return;
+      const { qid, start, end, text } = _cbtPendingSel;
+      const act = btn.getAttribute("data-cbt-act");
+      if (act === "highlight") {
+        addHighlightRange(qid, start, end, text);
+      } else if (act === "unhighlight") {
+        removeHighlightRange(qid, start, end, text);
+      }
+      try {
+        window.getSelection()?.removeAllRanges();
+      } catch (_) {}
+      hideCbtToolbar();
+    });
+    document.body.appendChild(el);
+    _cbtToolbarEl = el;
+    return el;
+  }
+
+  function _resolvePointOffsetInBox(box, node, nodeOffset) {
+    let cur = node.nodeType === 1 ? node : node.parentElement;
+    const sliceEl = cur ? cur.closest("[data-annot-slice-start]") : null;
+    if (!sliceEl || !box.contains(sliceEl)) return null;
+    const baseStart = Number(sliceEl.getAttribute("data-annot-slice-start") || 0);
+    let acc = 0;
+    const walker = document.createTreeWalker(sliceEl, NodeFilter.SHOW_TEXT, null);
+    let tn;
+    while ((tn = walker.nextNode())) {
+      if (tn === node) {
+        return baseStart + acc + nodeOffset;
+      }
+      acc += tn.nodeValue ? tn.nodeValue.length : 0;
+    }
+    if (node === sliceEl || sliceEl.contains(node)) {
+      const r = document.createRange();
+      r.setStart(sliceEl, 0);
+      try {
+        r.setEnd(node, nodeOffset);
+        return baseStart + r.toString().length;
+      } catch (_) {
+        return baseStart + acc;
+      }
+    }
+    return null;
+  }
+
+  function maybeShowCbtToolbar() {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) {
+      hideCbtToolbar();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!String(sel.toString() || "").trim()) {
+      hideCbtToolbar();
+      return;
+    }
+    const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+    const endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+    const box = startEl?.closest(".cpa-annot-box");
+    if (!box || !endEl || endEl.closest(".cpa-annot-box") !== box) {
+      hideCbtToolbar();
+      return;
+    }
+    const qid = box.getAttribute("data-annot-qid");
+    const reg = qid ? ANNOT_TEXT_REGISTRY.get(qid) : null;
+    if (!qid || !reg) {
+      hideCbtToolbar();
+      return;
+    }
+    const sOff = _resolvePointOffsetInBox(box, range.startContainer, range.startOffset);
+    const eOff = _resolvePointOffsetInBox(box, range.endContainer, range.endOffset);
+    if (sOff === null || eOff === null || eOff <= sOff) {
+      hideCbtToolbar();
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      hideCbtToolbar();
+      return;
+    }
+    _cbtPendingSel = { qid, start: sOff, end: eOff, text: reg.text };
+    const tb = ensureCbtToolbar();
+    const x = Math.max(96, Math.min(window.innerWidth - 96, rect.left + rect.width / 2));
+    const y = Math.max(46, rect.top - 8);
+    tb.style.left = `${x}px`;
+    tb.style.top = `${y}px`;
+    tb.classList.remove("hidden");
+  }
+
+  // -------------------------------------------------------------------------
   // CPA Journal Entry Engine (T-style Cards for Markmap, Notes, Answers)
   // -------------------------------------------------------------------------
 
-  const _SIDE_RE = /^(差额借或贷|差额|借或贷|借|贷)(?:\s*[:：]\s*|\s+|$)/;
-  const _ANY_SIDE_SPLIT_RE = /(?<!或)(?=(?:差额借或贷|借或贷|借|贷)\s*[:：]|差额\s*[:：])/g;
+  const _SIDE_RE = /^(差额借或贷|差额计入|差额|借或贷|借|贷)(?:\s*[:：]\s*|\s*)/;
+  const _SIDE_HEAD_RE = /^(?:差额借或贷|差额|借或贷|借|贷)\s*[:：]|^差额计入/;
+  const _ANY_SIDE_SPLIT_RE = /(?<!或)(?=(?:差额借或贷|借或贷|借|贷)\s*[:：]|差额\s*[:：]|差额计入)/g;
+
+  function _stripBalancedOuterParens(str) {
+    let s = String(str || "").trim();
+    while (
+      s.length >= 2 &&
+      ((s[0] === "(" && s[s.length - 1] === ")") || (s[0] === "（" && s[s.length - 1] === "）"))
+    ) {
+      let depth = 0;
+      let wrapsWhole = true;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === "(" || ch === "（") depth++;
+        else if (ch === ")" || ch === "）") {
+          depth--;
+          if (depth === 0 && i < s.length - 1) {
+            wrapsWhole = false;
+            break;
+          }
+        }
+      }
+      if (wrapsWhole && depth === 0) s = s.slice(1, -1).trim();
+      else break;
+    }
+    return s;
+  }
+
+  function formatAmountBasis(raw) {
+    let s = String(raw || "").trim().replace(/^\/+|\/+$/g, "").trim();
+    if (!s) return "";
+    s = _stripBalancedOuterParens(s);
+    const m = s.match(/^[\(\（\[［](.+)[\)\）\]］]\s*([-－+]?\d[\d,\s]*(?:\.\d+)?(?:\s*(?:万元|元|%|％))?)$/);
+    if (m) {
+      let expr = m[1].trim();
+      const openP = (expr.match(/[\(（]/g) || []).length;
+      const closeP = (expr.match(/[\)）]/g) || []).length;
+      if (closeP > openP && /[\)）]$/.test(expr)) {
+        expr = expr.slice(0, -1).trim();
+      }
+      const num = m[2].trim().replace(/\s+/g, "");
+      const hasInnerParen = /[\(（\)）]/.test(expr);
+      return hasInnerParen ? `${num} [${expr}]` : `${num} (${expr})`;
+    }
+    return s;
+  }
+
+  function _isNumericAmountBasis(s) {
+    return /^[-－+]?\d[\d,\s]*(?:\.\d+)?(?:\s*(?:万元|元|%|％))?(?:\s*[\(\（\[［].*[\)\）\]］])?$/.test(
+      String(s || "").trim()
+    );
+  }
+
+  function _splitOutsideBrackets(text, sepChars) {
+    const out = [];
+    let cur = "";
+    let depth = 0;
+    const opens = new Set(["(", "（", "[", "［", "{"]);
+    const closes = new Set([")", "）", "]", "］", "}"]);
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (opens.has(ch)) {
+        depth++;
+        cur += ch;
+      } else if (closes.has(ch)) {
+        if (depth > 0) depth--;
+        cur += ch;
+      } else if (depth === 0 && sepChars.has(ch)) {
+        out.push(cur);
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur);
+    return out;
+  }
+
+  function _splitParallelAccounts(body) {
+    const out = [];
+    let cur = "";
+    let depth = 0;
+    const opens = new Set(["(", "（", "[", "［", "{"]);
+    const closes = new Set([")", "）", "]", "］", "}"]);
+    for (let i = 0; i < body.length; i++) {
+      const ch = body[i];
+      if (opens.has(ch)) {
+        depth++;
+        cur += ch;
+      } else if (closes.has(ch)) {
+        if (depth > 0) depth--;
+        cur += ch;
+      } else if (depth === 0 && ch === "、") {
+        const rest = body.slice(i + 1).trimStart();
+        if (/^[—\-]{1,}/.test(rest)) {
+          cur += ch;
+        } else {
+          out.push(cur);
+          cur = "";
+        }
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur);
+    return out;
+  }
 
   function _extractAccountAndBasis(rawBody) {
-    const s = String(rawBody || "").trim();
+    let s = String(rawBody || "")
+      .trim()
+      .replace(/^\/+|\/+$/g, "")
+      .trim()
+      .replace(/—{3,}/g, "——");
     if (!s) return { account: "", basis: "" };
-    const norm = s.replace(/（/g, "(").replace(/）/g, ")");
-    const idx = norm.indexOf("(");
-    if (idx === -1) return { account: s, basis: "" };
-    const inside = norm.slice(idx + 1).trim();
-    if (inside.startsWith("或")) {
-      return { account: s, basis: "" };
+
+    // 1. Official answer style separated by full-width space \u3000 or 2+ ASCII spaces
+    const gapMatch = s.match(/^(.*?)(?:\u3000+|\s{2,})(.+)$/);
+    if (gapMatch) {
+      const acct = gapMatch[1].trim().replace(/[，,、/]+$/, "");
+      const basis = formatAmountBasis(gapMatch[2]);
+      return { account: acct, basis };
     }
-    const acct = s.slice(0, idx).trim().replace(/[，,、]+$/, "");
-    let basis = s.slice(idx).trim();
-    if (basis.startsWith("(") && basis.endsWith(")")) {
-      basis = basis.slice(1, -1).trim();
-    } else if (basis.startsWith("（") && basis.endsWith("）")) {
-      basis = basis.slice(1, -1).trim();
+
+    // 2. Single space followed by numeric or (expr)num / [expr]num / ［expr］num
+    const spAmtMatch = s.match(
+      /^(.+?)\s+((?:[\(\（\[［].+?[\)\）\]］]\s*)?[-－+]?\d[\d,\s]*(?:\.\d+)?(?:\s*(?:万元|元|%|％))?)$/
+    );
+    if (spAmtMatch) {
+      const acct = spAmtMatch[1].trim().replace(/[，,、/]+$/, "");
+      const basis = formatAmountBasis(spAmtMatch[2]);
+      return { account: acct, basis };
     }
-    return { account: acct, basis };
+
+    // 3. Inline playbook/note style: find trailing balanced (...) or （...）
+    if (s.endsWith(")") || s.endsWith("）")) {
+      let depth = 0;
+      let openIdx = -1;
+      for (let i = s.length - 1; i >= 0; i--) {
+        const ch = s[i];
+        if (ch === ")" || ch === "）") depth++;
+        else if (ch === "(" || ch === "（") {
+          depth--;
+          if (depth === 0) {
+            openIdx = i;
+            break;
+          }
+        }
+      }
+      if (openIdx > 0) {
+        const inside = s.slice(openIdx + 1, -1).trim();
+        const isAcctQualifier =
+          inside.startsWith("或") ||
+          /^(?:销项税额|进项税额|进项税额转出|转出未交增值税|各明细|可借可贷)$/.test(inside);
+        if (!isAcctQualifier) {
+          const acct = s.slice(0, openIdx).trim().replace(/[，,、/]+$/, "");
+          const basis = formatAmountBasis(inside);
+          return { account: acct, basis };
+        }
+      }
+    }
+
+    return { account: s, basis: "" };
   }
 
   function parseInlineEntry(raw) {
@@ -485,14 +1013,14 @@
     if (!text) return null;
     if (!/(?:借|贷)\s*[:：]/.test(text)) return null;
 
-    const rawChunks = text.split(/[；;]+/);
+    const rawChunks = _splitOutsideBrackets(text, new Set(["；", ";", "/"]));
     const tokens = [];
     for (const chunk of rawChunks) {
-      const c = chunk.trim();
+      const c = chunk.trim().replace(/^\/+|\/+$/g, "").trim();
       if (!c) continue;
       const parts = c.split(_ANY_SIDE_SPLIT_RE);
       for (const p of parts) {
-        const ps = p.trim();
+        const ps = p.trim().replace(/^\/+|\/+$/g, "").trim();
         if (ps) tokens.push(ps);
       }
     }
@@ -500,21 +1028,22 @@
     const lines = [];
     let currentSide = "";
     for (const tok of tokens) {
-      const m = tok.match(_SIDE_RE);
       let body = tok;
-      if (m) {
-        currentSide = m[1];
-        body = tok.slice(m[0].length).trim();
+      if (_SIDE_HEAD_RE.test(tok)) {
+        const m = tok.match(_SIDE_RE);
+        if (m) {
+          currentSide = m[1] === "差额计入" ? "差额" : m[1];
+          body = tok.slice(m[0].length).trim();
+        }
       } else if (!currentSide) {
         return null;
       }
+      body = body.replace(/^\/+|\/+$/g, "").trim();
       if (!body) continue;
 
-      const bodyNorm = body.replace(/（/g, "(").replace(/）/g, ")");
-      const hasParen = bodyNorm.includes("(");
-      const subParts = hasParen ? [body] : body.split("、");
+      const subParts = _splitParallelAccounts(body);
       for (const sp of subParts) {
-        const spTrim = sp.trim();
+        const spTrim = sp.trim().replace(/^\/+|\/+$/g, "").trim();
         if (!spTrim) continue;
         const { account, basis } = _extractAccountAndBasis(spTrim);
         if (!account) continue;
@@ -544,34 +1073,41 @@
     const acctCls = compactForMarkmap ? "mm-je-acct" : "je-acct";
     const basisCls = compactForMarkmap ? "mm-je-basis" : "je-basis";
 
-    const rows = lines
-      .map((ln) => {
-        const isCr = _isCreditSide(ln.side);
-        const sidePill = `<span class="${sideCls} ${isCr ? crCls : drCls}">${esc(ln.side)}</span>`;
-        const acctSpan = `<span class="${acctCls}">${esc(ln.account)}</span>`;
-        const basisSpan = ln.basis ? ` <span class="${basisCls}">(${esc(ln.basis)})</span>` : "";
-        return `<div class="${lineCls}${isCr ? " is-credit" : ""}">${sidePill}${acctSpan}${basisSpan}</div>`;
-      })
-      .join("");
-    return `<div class="${wrapCls}">${rows}</div>`;
+    const rows = lines.map((ln) => {
+      const isCr = _isCreditSide(ln.side);
+      const sidePill = `<span class="${sideCls} ${isCr ? crCls : drCls}">${esc(ln.side)}</span>`;
+      const acctSpan = `<span class="${acctCls}">${esc(String(ln.account || "").replace(/—{3,}/g, "——"))}</span>`;
+      const fmtBasis = formatAmountBasis(ln.basis);
+      let basisSpan = "";
+      if (fmtBasis) {
+        basisSpan = _isNumericAmountBasis(fmtBasis)
+          ? ` <span class="${basisCls}">${esc(fmtBasis)}</span>`
+          : ` <span class="${basisCls}">(${esc(fmtBasis)})</span>`;
+      }
+      if (compactForMarkmap) {
+        return `<span class="${lineCls}${isCr ? " is-credit" : ""}">${sidePill}${acctSpan}${basisSpan}</span>`;
+      }
+      return `<div class="${lineCls}${isCr ? " is-credit" : ""}">${sidePill}${acctSpan}${basisSpan}</div>`;
+    });
+
+    if (compactForMarkmap) {
+      return `<span class="${wrapCls}">${rows.join("<br/>")}</span>`;
+    }
+    return `<div class="${wrapCls}">${rows.join("")}</div>`;
   }
 
   function transformMdForMarkmap(mdText) {
     if (!STATE.cpa.mmCardMode) return mdText || "";
-    const out = [];
-    for (const line of String(mdText || "").split(/\r?\n/)) {
-      const m = line.match(/^(\s*[-*]\s+)(?:([^`:\n]{1,36}?)\s*[:：]\s*)?`([^`\n]+)`\s*$/);
-      if (m) {
-        const parsed = parseInlineEntry(m[3]);
-        if (parsed) {
-          const prefix = m[2] ? `${m[2]}：` : "";
-          out.push(`${m[1]}${prefix}${entryLinesToCardHtml(parsed, true)}`);
-          continue;
-        }
-      }
-      out.push(line);
-    }
-    return out.join("\n");
+    return String(mdText || "")
+      .split(/\r?\n/)
+      .map((line) =>
+        line.replace(/`([^`\n]+)`/g, (full, inner) => {
+          const parsed = parseInlineEntry(inner);
+          if (!parsed) return full;
+          return entryLinesToCardHtml(parsed, true);
+        })
+      )
+      .join("\n");
   }
 
   function renderOfficialAnswerHtml(rawText) {
@@ -597,15 +1133,27 @@
       entryBuf = [];
     };
 
+    const isContinuationLine = (t) => {
+      if (!t || t.length > 96) return false;
+      if (/[。！？]$/.test(t)) return false;
+      if (/^(?:[（(]?\d+[)）.、]|【|答案|解析|注[:：]|其中|因此|综上|根据|说明|所以|故|由于|因为|注意|提示)/.test(t)) {
+        return false;
+      }
+      if (/^[—\-]{2,}/.test(t)) return true;
+      if (t.includes("\u3000") || /\s{2,}/.test(t)) return true;
+      if (!t.includes("＝") && !t.includes("=") && (/[——\-]/.test(t) || /\d$/.test(t))) return true;
+      return false;
+    };
+
     for (const ln of lines) {
       const t = ln.trim();
-      if (_SIDE_RE.test(t) && (t.includes("：") || t.includes(":"))) {
+      if (_SIDE_HEAD_RE.test(t)) {
         if (/^(?:借|借或贷)\s*[:：]/.test(t) && entryBuf.some((x) => /^(?:贷|差额)/.test(x.trim()))) {
           flushEntries();
         }
         flushProse();
         entryBuf.push(t);
-      } else if (entryBuf.length && t && !/^[（(]?\d+[)）.、]|^【|^答案|^解析/.test(t) && t.length < 45 && /[——\-]|\d/.test(t)) {
+      } else if (entryBuf.length && isContinuationLine(t)) {
         entryBuf.push(t);
       } else {
         flushEntries();
@@ -615,6 +1163,77 @@
     flushEntries();
     flushProse();
     return blocks.join("") || `<div class="readable-text">${esc(rawText)}</div>`;
+  }
+
+  function normalizePlay(pl) {
+    if (!pl) return null;
+    const id = pl.id || pl.play_id || "";
+    const title = pl.name || pl.title || "";
+    const trigger = Array.isArray(pl.triggers)
+      ? pl.triggers.filter(Boolean).join("；")
+      : String(pl.trigger || "");
+    const steps = Array.isArray(pl.steps) ? pl.steps.filter(Boolean) : [];
+    const entries = Array.isArray(pl.entries) ? pl.entries : [];
+    const pitfalls = Array.isArray(pl.pitfalls)
+      ? pl.pitfalls.filter(Boolean)
+      : Array.isArray(pl.traps)
+        ? pl.traps.filter(Boolean)
+        : [];
+    const freqTag = pl.freq_tag || "";
+    const qids = (pl.evidence && Array.isArray(pl.evidence.questions) && pl.evidence.questions) || [];
+    const guideQuestions = Array.isArray(pl.guide_questions) ? pl.guide_questions.filter(Boolean) : [];
+    return { id, title, trigger, steps, entries, pitfalls, freqTag, qids, guideQuestions, raw: pl };
+  }
+
+  function resolvePlaysForQuestion(qid) {
+    const pbData = DATA.cpaPlaybooks || {};
+    const chapters = pbData.chapters || {};
+    const results = [];
+    const seenIds = new Set();
+
+    const qRefs = (pbData.question_to_plays && pbData.question_to_plays[qid]) || [];
+    for (const ref of qRefs) {
+      const chPb = chapters[ref.chapter_id];
+      if (!chPb) continue;
+      const refPid = ref.play_id || ref.id || "";
+      const refTitle = ref.title || ref.name || "";
+      for (const stg of chPb.stages || []) {
+        for (const pl of stg.plays || []) {
+          const np = normalizePlay(pl);
+          const matchById = refPid && np.id === refPid;
+          const matchByTitle = !refPid && refTitle && np.title === refTitle;
+          const matchByEv = !refPid && !refTitle && np.qids.includes(qid);
+          if ((matchById || matchByTitle || matchByEv) && !seenIds.has(np.id || np.title)) {
+            seenIds.add(np.id || np.title);
+            results.push({ chapterId: ref.chapter_id, stageTitle: stg.title || stg.stage_id || "", play: np });
+          }
+        }
+      }
+    }
+    if (!results.length) {
+      for (const [chId, chPb] of Object.entries(chapters)) {
+        for (const stg of chPb.stages || []) {
+          for (const pl of stg.plays || []) {
+            const np = normalizePlay(pl);
+            if (np.qids.includes(qid) && !seenIds.has(np.id || np.title)) {
+              seenIds.add(np.id || np.title);
+              results.push({ chapterId: chId, stageTitle: stg.title || stg.stage_id || "", play: np });
+            }
+          }
+        }
+      }
+    }
+    return results;
+  }
+
+  function formatInlineMdLite(str) {
+    return esc(str)
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  }
+
+  function stripLeadingWarn(str) {
+    return String(str || "").replace(/^\s*⚠️\s*/, "").trim();
   }
 
   // -------------------------------------------------------------------------
@@ -638,19 +1257,11 @@
       if (hint1.length >= 3) break;
     }
 
-    const pbData = DATA.cpaPlaybooks || {};
-    const qPlays = (pbData.question_to_plays && pbData.question_to_plays[q.question_id]) || [];
+    const matchedPlays = resolvePlaysForQuestion(q.question_id);
     const guideQs = [];
-    for (const ref of qPlays) {
-      const chPb = pbData.chapters && pbData.chapters[ref.chapter_id];
-      if (!chPb) continue;
-      for (const stg of chPb.stages || []) {
-        const pl = (stg.plays || []).find((x) => x.play_id === ref.play_id);
-        if (pl && Array.isArray(pl.guide_questions)) {
-          for (const gq of pl.guide_questions) {
-            if (gq && !guideQs.includes(gq)) guideQs.push(gq);
-          }
-        }
+    for (const item of matchedPlays) {
+      for (const gq of item.play.guideQuestions) {
+        if (gq && !guideQs.includes(gq)) guideQs.push(gq);
       }
     }
     if (guideQs.length) {
@@ -912,6 +1523,115 @@
     saveStorageMap(storageKey, progressMap);
     syncUnifiedLocalData();
     bumpUnsavedChanges();
+  }
+
+  function matchesStatusFilter(status, filterCode) {
+    const st = status || "未练习";
+    if (filterCode === "all") return true;
+    if (filterCode === "focus") return st === "卡壳" || st === "待二刷";
+    if (filterCode === "未练习") return st !== "已掌握" && st !== "待二刷" && st !== "卡壳";
+    return st === filterCode;
+  }
+
+  function snapshotOpenDetailsState(rootEl, cardAttr) {
+    const saved = {};
+    if (!rootEl) return saved;
+    rootEl.querySelectorAll(`.q-card[${cardAttr}]`).forEach((card) => {
+      const id = card.getAttribute(cardAttr);
+      if (!id) return;
+      const openIdxs = [];
+      card.querySelectorAll("details").forEach((det, idx) => {
+        if (det.open) openIdxs.push(idx);
+      });
+      if (openIdxs.length) saved[id] = openIdxs;
+    });
+    return saved;
+  }
+
+  function restoreOpenDetailsState(rootEl, cardAttr, saved) {
+    if (!rootEl || !saved) return;
+    for (const [id, idxs] of Object.entries(saved)) {
+      const card = rootEl.querySelector(`.q-card[${cardAttr}="${CSS.escape(id)}"]`);
+      if (!card) continue;
+      const dets = card.querySelectorAll("details");
+      for (const idx of idxs) {
+        if (dets[idx]) {
+          dets[idx].open = true;
+          if (dets[idx].hasAttribute("data-lazy-gallery")) hydrateScanGallery(dets[idx]);
+          if (dets[idx].hasAttribute("data-tb-browser") || dets[idx].hasAttribute("data-page-browser")) {
+            hydratePageBrowser(dets[idx]);
+          }
+        }
+      }
+    }
+  }
+
+  function syncVisibleCardStatusDom(itemId, progressMap) {
+    const cur = progressMap[itemId] || "未练习";
+    document.querySelectorAll(`.status-actions[data-item-id="${CSS.escape(itemId)}"]`).forEach((actEl) => {
+      const card = actEl.closest(".q-card");
+      if (card) {
+        const oldBadge = card.querySelector(".q-header .status-badge");
+        if (oldBadge) {
+          const tmp = document.createElement("span");
+          tmp.innerHTML = statusBadgeHtml(cur);
+          if (tmp.firstElementChild) oldBadge.replaceWith(tmp.firstElementChild);
+        }
+      }
+      const wrap = document.createElement("div");
+      wrap.innerHTML = buildStatusButtonsHtml(itemId, progressMap);
+      if (wrap.firstElementChild) actEl.replaceWith(wrap.firstElementChild);
+    });
+  }
+
+  function applyStatusUpdatePreserveOpen(opts) {
+    const {
+      itemId,
+      targetStatus,
+      progressMap,
+      storageKey,
+      allItems,
+      idKey,
+      statusFilter,
+      unitLabel,
+      rootEl,
+      cardAttr,
+      onFilterChipClick,
+      onRebindStatusBtns,
+      rerender,
+    } = opts;
+
+    handleStatusClick(itemId, targetStatus, progressMap, storageKey);
+    const newStatus = progressMap[itemId] || "未练习";
+    const staysVisible = matchesStatusFilter(newStatus, statusFilter);
+
+    if (!staysVisible && rerender) {
+      const scrollY = window.scrollY;
+      const openSnap = snapshotOpenDetailsState(rootEl, cardAttr);
+      rerender();
+      restoreOpenDetailsState(rootEl, cardAttr, openSnap);
+      window.scrollTo(0, scrollY);
+      return;
+    }
+
+    // Pure in-place DOM update: zero <details> collapse and zero scroll jump!
+    syncVisibleCardStatusDom(itemId, progressMap);
+    if (rootEl && allItems) {
+      const oldPanel = rootEl.querySelector(".progress-panel");
+      if (oldPanel) {
+        const tmp = document.createElement("div");
+        tmp.innerHTML = buildStatusPanelHtml(allItems, idKey, progressMap, statusFilter, unitLabel);
+        if (tmp.firstElementChild) {
+          oldPanel.replaceWith(tmp.firstElementChild);
+          if (onFilterChipClick) {
+            rootEl.querySelectorAll("[data-role='status-filter-chips'] [data-status-code]").forEach((chip) => {
+              chip.addEventListener("click", () => onFilterChipClick(chip.getAttribute("data-status-code")));
+            });
+          }
+        }
+      }
+    }
+    if (onRebindStatusBtns) onRebindStatusBtns();
   }
 
   function buildPagerHtml(page, totalPages, totalItems, unitLabel, extraText) {
@@ -1658,6 +2378,132 @@
     `;
   }
 
+  function syncGkKnowledge(l1, l2, l3) {
+    const tmaps = buildGkTaxonomyMaps(STATE.gk.dash.u07InL13);
+    let v1 = l1 && l1 !== "ALL" ? l1 : "ALL";
+    let v2 = l2 && l2 !== "ALL" ? l2 : "ALL";
+    let v3 = l3 && l3 !== "ALL" ? l3 : "ALL";
+    if (v3 !== "ALL" && tmaps.l3[v3]) {
+      if (v2 === "ALL") v2 = tmaps.l3[v3].l2_id;
+      if (v1 === "ALL") v1 = tmaps.l3[v3].l1_id;
+    }
+    if (v2 !== "ALL" && tmaps.l2[v2] && v1 === "ALL") {
+      v1 = tmaps.l2[v2].l1_id;
+    }
+    STATE.gk.dash.dL1 = v1 === "ALL" ? null : v1;
+    STATE.gk.dash.dL2 = v2 === "ALL" ? null : v2;
+    STATE.gk.dash.dL3 = v3 === "ALL" ? null : v3;
+    STATE.gk.dash.page = 1;
+
+    STATE.gk.prac.l1 = v1;
+    STATE.gk.prac.l2 = v2;
+    STATE.gk.prac.l3 = v3;
+    STATE.gk.prac.expTitle = "";
+    STATE.gk.prac.page = 1;
+  }
+
+  function syncGkSharedFilters(patch) {
+    const d = STATE.gk.dash;
+    const p = STATE.gk.prac;
+    if (patch.yrMin !== undefined) {
+      d.yrMin = patch.yrMin;
+      p.yrMin = patch.yrMin;
+    }
+    if (patch.yrMax !== undefined) {
+      d.yrMax = patch.yrMax;
+      p.yrMax = patch.yrMax;
+    }
+    if (patch.series !== undefined) {
+      d.series = patch.series.slice();
+      p.series = patch.series.slice();
+    }
+    if (patch.tracks !== undefined) {
+      d.tracks = patch.tracks.slice();
+      p.tracks = patch.tracks.slice();
+    }
+    d.page = 1;
+    p.page = 1;
+  }
+
+  function resetGkGlobalFilters() {
+    const d = STATE.gk.dash;
+    const p = STATE.gk.prac;
+    const defPreset = "默认：全国卷（一二文理）";
+    const defSeries = getGkDefaultSeriesForPreset(defPreset);
+    d.preset = defPreset;
+    d.onlyCurrent = false;
+    d.u07InL13 = false;
+    d.dL1 = d.dL2 = d.dL3 = null;
+    d.yrMin = 2017;
+    d.yrMax = 2026;
+    d.tracks = ["理科", "文科", "不分文理"];
+    d.series = defSeries.slice();
+    d.onlyAn = false;
+    d.page = 1;
+
+    p.l1 = "ALL";
+    p.l2 = "ALL";
+    p.l3 = "ALL";
+    p.yrMin = 2017;
+    p.yrMax = 2026;
+    p.tracks = ["理科", "文科", "不分文理"];
+    p.series = defSeries.slice();
+    p.qtypes = ["单选题", "多选题", "填空题", "解答题"];
+    p.tiers = ["S1-直接概念公式", "S2-衍生性质通法", "S3-母题策略拆解"];
+    p.provs = [];
+    p.onlyAn = false;
+    p.statusFilter = "all";
+    p.expTitle = "";
+    p.page = 1;
+  }
+
+  function updateGkGlobalFilterBar() {
+    const slot = document.getElementById("gk-global-filter-bar");
+    if (!slot || !DATA.gkTax || !DATA.gkData) return;
+    const d = STATE.gk.dash;
+    const p = STATE.gk.prac;
+    const tmaps = buildGkTaxonomyMaps(d.u07InL13);
+    const pills = [];
+
+    if (d.dL1 && tmaps.l1[d.dL1]) pills.push(`主线：${tmaps.l1[d.dL1].name}`);
+    if (d.dL2 && tmaps.l2[d.dL2]) pills.push(`单元：${d.dL2} ${tmaps.l2[d.dL2].name}`);
+    if (d.dL3 && tmaps.l3[d.dL3]) pills.push(`细目：${tmaps.l3[d.dL3].name}`);
+    if (d.yrMin !== 2017 || d.yrMax !== 2026) pills.push(`年份：${d.yrMin}–${d.yrMax}`);
+    if (d.tracks.length !== 3) pills.push(`文理：${d.tracks.length ? d.tracks.join("/") : "无"}`);
+    const defSeries = getGkDefaultSeriesForPreset("默认：全国卷（一二文理）");
+    const sameAsDef =
+      d.series.length === defSeries.length && defSeries.every((s) => d.series.includes(s));
+    if (!sameAsDef) {
+      const sTxt = d.series.length <= 3 ? d.series.join("/") || "无" : `${d.series.length} 种卷`;
+      pills.push(`卷种：${sTxt}`);
+    }
+    if (d.preset === "按省份匹配近十年所用卷") pills.push(`省份：${d.province}`);
+    if (p.provs.length) pills.push(`适用省：${p.provs.join("/")}`);
+    if (d.onlyCurrent) pills.push("仅现行新课标");
+
+    if (!pills.length) {
+      slot.innerHTML = "";
+      slot.classList.add("hidden");
+      return;
+    }
+    slot.classList.remove("hidden");
+    slot.innerHTML = `
+      <div class="global-filter-bar">
+        <div class="global-filter-pills">
+          <span class="gfb-label">🔗 跨模块同步筛选：</span>
+          ${pills.map((txt) => `<span class="gfb-pill">${esc(txt)}</span>`).join("")}
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="gk-global-reset-btn">↺ 重置全部筛选</button>
+      </div>
+    `;
+    document.getElementById("gk-global-reset-btn")?.addEventListener("click", () => {
+      resetGkGlobalFilters();
+      renderGaokao();
+      resizeAllCharts();
+      showToast("↺ 已重置全部高考数学筛选条件");
+    });
+  }
+
   function renderGaokao() {
     const root = document.getElementById("gk-root");
     const st = STATE.gk;
@@ -1666,7 +2512,7 @@
       st.dash.series = getGkDefaultSeriesForPreset(st.dash.preset);
     }
     if (!st.prac.series.length) {
-      st.prac.series = allSeries.slice();
+      st.prac.series = st.dash.series.slice();
     }
 
     const tabsHtml = `
@@ -1674,6 +2520,7 @@
         <button type="button" class="subtab-btn ${st.tab === "dash" ? "active" : ""}" data-gk-tab="dash">📊 题型占比与点击下钻看板</button>
         <button type="button" class="subtab-btn ${st.tab === "prac" ? "active" : ""}" data-gk-tab="prac">🏋️ 分层分类全国真题集中练习</button>
       </div>
+      <div id="gk-global-filter-bar" class="hidden"></div>
       <div id="gk-tab-body"></div>
     `;
     root.innerHTML = tabsHtml;
@@ -1686,6 +2533,7 @@
       });
     });
 
+    updateGkGlobalFilterBar();
     if (st.tab === "dash") renderGkDash(allSeries);
     else renderGkPrac(allSeries);
   }
@@ -1693,8 +2541,10 @@
   function renderGkDash(allSeries) {
     const body = document.getElementById("gk-tab-body");
     const d = STATE.gk.dash;
+    updateGkGlobalFilterBar();
     const tax = DATA.gkTax;
     const meta = DATA.gkData.meta;
+    const sortedProvs = (meta.provinces || []).slice().sort((a, b) => String(a).localeCompare(String(b), "zh-CN"));
     const tmaps = buildGkTaxonomyMaps(d.u07InL13);
     const dfAll = enrichGkQuestions(tmaps, d.u07InL13);
 
@@ -1733,7 +2583,7 @@
             <div class="field-group">
               <span class="field-label">${d.preset === "按省份匹配近十年所用卷" ? "选择省份（自动串联该省十年试卷）" : "省份联动（切到「按省份匹配」启用）"}</span>
               <select id="gk-d-prov" ${d.preset !== "按省份匹配近十年所用卷" ? "disabled" : ""}>
-                ${meta.provinces.map((pr) => `<option value="${esc(pr)}" ${d.province === pr ? "selected" : ""}>${esc(pr)}</option>`).join("")}
+                ${sortedProvs.map((pr) => `<option value="${esc(pr)}" ${d.province === pr ? "selected" : ""}>${esc(pr)}</option>`).join("")}
               </select>
             </div>
             <div class="field-group">
@@ -1851,25 +2701,53 @@
     if (d.dL3) crumbs.push({ label: `🎯 ${tmaps.l3[d.dL3].name}`, lvl: 3 });
 
     const totalHrs = tax.meta.total_curriculum_hours || 232;
+    aggRows.forEach((r) => {
+      const hrs = nextLevel === "L1" && tmaps.l1[r.id] ? tmaps.l1[r.id].curriculum_hours : 0;
+      r.stdPct = hrs > 0 ? Number(((hrs / totalHrs) * 100).toFixed(1)) : 0;
+      r.dev = hrs > 0 ? Number((r.pct - r.stdPct).toFixed(1)) : null;
+    });
+
+    if (!d.tableSort) d.tableSort = { col: "pct", dir: "desc" };
+    if (nextLevel !== "L1" && (d.tableSort.col === "stdPct" || d.tableSort.col === "dev")) {
+      d.tableSort = { col: "pct", dir: "desc" };
+    }
+    if (nextLevel === "L1" && d.tableSort.col === "pts") {
+      d.tableSort = { col: "pct", dir: "desc" };
+    }
+    const ts = d.tableSort;
+    const tableRows = aggRows.slice().sort((a, b) => {
+      let cmp = 0;
+      if (ts.col === "name") cmp = compareNaturalId(a.id || a.name, b.id || b.name);
+      else if (ts.col === "pct") cmp = a.pct - b.pct || a.val - b.val;
+      else if (ts.col === "stdPct") cmp = a.stdPct - b.stdPct;
+      else if (ts.col === "dev") cmp = (a.dev === null ? -9999 : a.dev) - (b.dev === null ? -9999 : b.dev);
+      else if (ts.col === "pts") cmp = a.pts - b.pts;
+      else if (ts.col === "qCount") cmp = a.qCount - b.qCount;
+      return ts.dir === "asc" ? cmp : -cmp;
+    });
+
     let tableHtml = "";
     if (nextLevel === "L1") {
       tableHtml = `
         <table class="data-table">
-          <thead><tr><th>模块（点击行可下钻）</th><th class="num-col">真题占比%</th><th class="num-col">课标课时%</th><th class="num-col">偏差</th><th class="num-col">题数</th></tr></thead>
+          <thead><tr>
+            ${renderSortTh("模块（点击行可下钻）", "name", ts, "data-gk-tsort")}
+            ${renderSortTh("真题占比%", "pct", ts, "data-gk-tsort", "num-col")}
+            ${renderSortTh("课标课时%", "stdPct", ts, "data-gk-tsort", "num-col")}
+            ${renderSortTh("偏差", "dev", ts, "data-gk-tsort", "num-col")}
+            ${renderSortTh("题数", "qCount", ts, "data-gk-tsort", "num-col")}
+          </tr></thead>
           <tbody>
-            ${aggRows
+            ${tableRows
               .map((r) => {
-                const hrs = tmaps.l1[r.id] ? tmaps.l1[r.id].curriculum_hours : 0;
-                const stdPct = hrs > 0 ? Number(((hrs / totalHrs) * 100).toFixed(1)) : 0;
-                const dev = hrs > 0 ? Number((r.pct - stdPct).toFixed(1)) : null;
                 const devHtml =
-                  dev === null
+                  r.dev === null
                     ? "—"
-                    : `<span class="${dev >= 0 ? "dev-pos" : "dev-neg"}">${dev > 0 ? "+" : ""}${dev}</span>`;
+                    : `<span class="${r.dev >= 0 ? "dev-pos" : "dev-neg"}">${r.dev > 0 ? "+" : ""}${r.dev}</span>`;
                 return `<tr class="clickable-row" data-drill-id="${esc(r.id)}">
                   <td>${esc(r.name)}</td>
                   <td class="num-col">${r.pct.toFixed(1)}%</td>
-                  <td class="num-col">${stdPct.toFixed(1)}%</td>
+                  <td class="num-col">${r.stdPct.toFixed(1)}%</td>
                   <td class="num-col">${devHtml}</td>
                   <td class="num-col">${r.qCount}</td>
                 </tr>`;
@@ -1877,14 +2755,19 @@
               .join("")}
           </tbody>
         </table>
-        <div class="q-meta">注：直接点击左侧环形图扇区或上方表格行即可下钻；「课标课时%」依据 2025 修订版新课标第 5/7 章。</div>
+        <div class="q-meta">注：直接点击左侧环形图扇区或上方表格行即可下钻，点击表头可排序；「课标课时%」依据 2025 修订版新课标第 5/7 章。</div>
       `;
     } else {
       tableHtml = `
         <table class="data-table">
-          <thead><tr><th>子分类（点击行可下钻/锁定）</th><th class="num-col">占比%</th><th class="num-col">总分值</th><th class="num-col">题数</th></tr></thead>
+          <thead><tr>
+            ${renderSortTh("子分类（点击行可下钻/锁定）", "name", ts, "data-gk-tsort")}
+            ${renderSortTh("占比%", "pct", ts, "data-gk-tsort", "num-col")}
+            ${renderSortTh("总分值", "pts", ts, "data-gk-tsort", "num-col")}
+            ${renderSortTh("题数", "qCount", ts, "data-gk-tsort", "num-col")}
+          </tr></thead>
           <tbody>
-            ${aggRows
+            ${tableRows
               .map(
                 (r) => `<tr class="clickable-row ${nextLevel === "L3" && d.dL3 === r.id ? "selected-row" : ""}" data-drill-id="${esc(r.id)}">
                   <td>${esc(r.name)}</td>
@@ -2028,18 +2911,13 @@
     if (d.chartKind === "pie") {
       renderDonutChart("gk-main-chart", aggRows, chartTitle, (clickedId) => {
         if (nextLevel === "L1" && clickedId !== d.dL1) {
-          d.dL1 = clickedId;
-          d.dL2 = d.dL3 = null;
-          d.page = 1;
+          syncGkKnowledge(clickedId, "ALL", "ALL");
           renderGkDash(allSeries);
         } else if (nextLevel === "L2" && clickedId !== d.dL2) {
-          d.dL2 = clickedId;
-          d.dL3 = null;
-          d.page = 1;
+          syncGkKnowledge(d.dL1, clickedId, "ALL");
           renderGkDash(allSeries);
         } else if (nextLevel === "L3" && clickedId !== d.dL3) {
-          d.dL3 = clickedId;
-          d.page = 1;
+          syncGkKnowledge(d.dL1, d.dL2, clickedId);
           renderGkDash(allSeries);
         }
       });
@@ -2107,8 +2985,7 @@
     if (presetEl) {
       presetEl.addEventListener("change", () => {
         d.preset = presetEl.value;
-        d.series = getGkDefaultSeriesForPreset(d.preset);
-        d.page = 1;
+        syncGkSharedFilters({ series: getGkDefaultSeriesForPreset(d.preset) });
         rerender();
       });
     }
@@ -2126,8 +3003,7 @@
         const set = new Set(d.tracks);
         if (set.has(val)) set.delete(val);
         else set.add(val);
-        d.tracks = Array.from(set);
-        d.page = 1;
+        syncGkSharedFilters({ tracks: Array.from(set) });
         rerender();
       });
     });
@@ -2142,15 +3018,15 @@
     const yrMaxEl = document.getElementById("gk-d-yrmax");
     if (yrMinEl && yrMaxEl) {
       yrMinEl.addEventListener("change", () => {
-        d.yrMin = Number(yrMinEl.value);
-        if (d.yrMin > d.yrMax) d.yrMax = d.yrMin;
-        d.page = 1;
+        const mn = Number(yrMinEl.value);
+        const mx = mn > d.yrMax ? mn : d.yrMax;
+        syncGkSharedFilters({ yrMin: mn, yrMax: mx });
         rerender();
       });
       yrMaxEl.addEventListener("change", () => {
-        d.yrMax = Number(yrMaxEl.value);
-        if (d.yrMax < d.yrMin) d.yrMin = d.yrMax;
-        d.page = 1;
+        const mx = Number(yrMaxEl.value);
+        const mn = mx < d.yrMin ? mx : d.yrMin;
+        syncGkSharedFilters({ yrMin: mn, yrMax: mx });
         rerender();
       });
     }
@@ -2160,8 +3036,7 @@
         const set = new Set(d.series);
         if (set.has(val)) set.delete(val);
         else set.add(val);
-        d.series = Array.from(set);
-        d.page = 1;
+        syncGkSharedFilters({ series: Array.from(set) });
         rerender();
       });
     });
@@ -2185,28 +3060,25 @@
     document.querySelectorAll("[data-gk-crumb]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const lvl = Number(btn.getAttribute("data-gk-crumb"));
-        if (lvl === 0) d.dL1 = d.dL2 = d.dL3 = null;
-        else if (lvl === 1) d.dL2 = d.dL3 = null;
-        else if (lvl === 2) d.dL3 = null;
-        d.page = 1;
+        if (lvl === 0) syncGkKnowledge("ALL", "ALL", "ALL");
+        else if (lvl === 1) syncGkKnowledge(d.dL1, "ALL", "ALL");
+        else if (lvl === 2) syncGkKnowledge(d.dL1, d.dL2, "ALL");
         rerender();
       });
     });
     const backBtn = document.getElementById("gk-back-btn");
     if (backBtn) {
       backBtn.addEventListener("click", () => {
-        if (d.dL3) d.dL3 = null;
-        else if (d.dL2) d.dL2 = null;
-        else d.dL1 = null;
-        d.page = 1;
+        if (d.dL3) syncGkKnowledge(d.dL1, d.dL2, "ALL");
+        else if (d.dL2) syncGkKnowledge(d.dL1, "ALL", "ALL");
+        else syncGkKnowledge("ALL", "ALL", "ALL");
         rerender();
       });
     }
     const resetBtn = document.getElementById("gk-reset-btn");
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
-        d.dL1 = d.dL2 = d.dL3 = null;
-        d.page = 1;
+        syncGkKnowledge("ALL", "ALL", "ALL");
         rerender();
       });
     }
@@ -2216,19 +3088,24 @@
         rerender();
       });
     });
+    document.querySelectorAll("[data-gk-tsort]").forEach((th) => {
+      th.addEventListener("click", () => {
+        const col = th.getAttribute("data-gk-tsort");
+        if (!d.tableSort) d.tableSort = { col: "pct", dir: "desc" };
+        toggleTableSort(d.tableSort, col, col === "name" ? "asc" : "desc");
+        rerender();
+      });
+    });
     document.querySelectorAll("[data-drill-id]").forEach((tr) => {
       tr.addEventListener("click", () => {
         const cid = tr.getAttribute("data-drill-id");
         if (nextLevel === "L1") {
-          d.dL1 = cid;
-          d.dL2 = d.dL3 = null;
+          syncGkKnowledge(cid, "ALL", "ALL");
         } else if (nextLevel === "L2") {
-          d.dL2 = cid;
-          d.dL3 = null;
+          syncGkKnowledge(d.dL1, cid, "ALL");
         } else if (nextLevel === "L3") {
-          d.dL3 = d.dL3 === cid ? null : cid;
+          syncGkKnowledge(d.dL1, d.dL2, d.dL3 === cid ? "ALL" : cid);
         }
-        d.page = 1;
         rerender();
       });
     });
@@ -2269,12 +3146,16 @@
   function renderGkPrac(allSeries) {
     const body = document.getElementById("gk-tab-body");
     const p = STATE.gk.prac;
+    updateGkGlobalFilterBar();
     const tax = DATA.gkTax;
     const meta = DATA.gkData.meta;
-    const tmaps = buildGkTaxonomyMaps(false);
-    const dfBase = enrichGkQuestions(tmaps, false);
+    const tmaps = buildGkTaxonomyMaps(STATE.gk.dash.u07InL13);
+    const dfBase = enrichGkQuestions(tmaps, STATE.gk.dash.u07InL13);
+    const l1Sorted = (tax.l1_themes || []).slice().sort((a, b) => compareNaturalId(a.id, b.id));
+    const sortedProvs = (meta.provinces || []).slice().sort((a, b) => String(a).localeCompare(String(b), "zh-CN"));
 
-    const l2Candidates = (p.l1 === "ALL" ? tax.l2_units : tax.l2_units.filter((u) => u.l1_id === p.l1))
+    const allL2List = Object.values(tmaps.l2);
+    const l2Candidates = (p.l1 === "ALL" ? allL2List : allL2List.filter((u) => u.l1_id === p.l1))
       .slice()
       .sort((a, b) => compareNaturalId(a.id, b.id));
     if (p.l2 !== "ALL" && !l2Candidates.some((u) => u.id === p.l2)) {
@@ -2352,7 +3233,7 @@
               <span class="field-label">第1层：课标主线</span>
               <select id="gk-p-l1">
                 <option value="ALL">全部主线</option>
-                ${tax.l1_themes.map((x) => `<option value="${esc(x.id)}" ${p.l1 === x.id ? "selected" : ""}>${esc(x.id)} ${esc(x.name)}</option>`).join("")}
+                ${l1Sorted.map((x) => `<option value="${esc(x.id)}" ${p.l1 === x.id ? "selected" : ""}>${esc(x.id)} ${esc(x.name)}</option>`).join("")}
               </select>
             </div>
             <div class="field-group">
@@ -2370,10 +3251,10 @@
               </select>
             </div>
             <div class="field-group">
-              <span class="field-label">练习视图模式</span>
+              <span class="field-label">模式</span>
               <div class="chip-group">
-                <button type="button" class="chip ${p.mode === "stu" ? "active" : ""}" data-gk-pmode="stu">🧑‍🎓 学生自练（不代劳）</button>
-                <button type="button" class="chip ${p.mode === "coach" ? "active" : ""}" data-gk-pmode="coach">🧑‍🏫 教练全透视 & 组卷</button>
+                <button type="button" class="chip ${p.mode === "stu" ? "active" : ""}" data-gk-pmode="stu">🧑‍🎓 刷题模式</button>
+                <button type="button" class="chip ${p.mode === "coach" ? "active" : ""}" data-gk-pmode="coach">🧑‍🏫 教师/组卷模式</button>
               </div>
             </div>
           </div>
@@ -2424,7 +3305,7 @@
               <span class="field-label">按适用省份过滤（可累加）</span>
               <select id="gk-p-prov-add">
                 <option value="">+ 添加省份过滤...</option>
-                ${meta.provinces.map((pr) => `<option value="${esc(pr)}">${esc(pr)}</option>`).join("")}
+                ${sortedProvs.map((pr) => `<option value="${esc(pr)}">${esc(pr)}</option>`).join("")}
               </select>
               ${
                 p.provs.length
@@ -2454,7 +3335,7 @@
     if (sortedAll.length === 0) {
       html += `<div class="empty-state">当前条件下没有匹配的题目。</div>`;
       body.innerHTML = html;
-      bindGkPracEvents(allSeries, [], 1, defaultExpTitle);
+      bindGkPracEvents(allSeries, [], [], 1, defaultExpTitle);
       return;
     }
 
@@ -2463,7 +3344,7 @@
     if (totalCnt === 0) {
       html += `<div class="empty-state">当前作答状态筛选下暂无题目，请切换上方状态标签或先练习标记。</div>`;
       body.innerHTML = html;
-      bindGkPracEvents(allSeries, filtered, pTotal, defaultExpTitle);
+      bindGkPracEvents(allSeries, sortedAll, filtered, pTotal, defaultExpTitle);
       return;
     }
 
@@ -2495,7 +3376,7 @@
     html += `
       <div class="toolbar">
         <div class="toolbar-left" data-pager="gk-prac">
-          ${buildPagerHtml(p.page, pTotal, totalCnt, "题", `排序：${p.sort}`)}
+          ${buildPagerHtml(p.page, pTotal, totalCnt, "题")}
         </div>
       </div>
     `;
@@ -2531,7 +3412,7 @@
             `;
 
         return `
-          <div class="q-card">
+          <div class="q-card" data-gk-qid="${esc(q.question_id)}">
             <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(header)}</span></div>
             <div class="q-img-wrap">
               <img class="q-img" loading="lazy" src="${esc(assetUrl(q.img))}" alt="${esc(q.question_id)}" data-zoom-title="${esc(header)}" />
@@ -2544,10 +3425,10 @@
       .join("");
 
     body.innerHTML = html;
-    bindGkPracEvents(allSeries, filtered, pTotal, defaultExpTitle);
+    bindGkPracEvents(allSeries, sortedAll, filtered, pTotal, defaultExpTitle);
   }
 
-  function bindGkPracEvents(allSeries, filtered, pTotal, defaultExpTitle) {
+  function bindGkPracEvents(allSeries, sortedAll, filtered, pTotal, defaultExpTitle) {
     const p = STATE.gk.prac;
     const rerender = () => renderGkPrac(allSeries);
 
@@ -2557,24 +3438,15 @@
     };
 
     bindVal("gk-p-l1", (el) => {
-      p.l1 = el.value;
-      p.l2 = "ALL";
-      p.l3 = "ALL";
-      p.expTitle = "";
-      p.page = 1;
+      syncGkKnowledge(el.value, "ALL", "ALL");
       rerender();
     });
     bindVal("gk-p-l2", (el) => {
-      p.l2 = el.value;
-      p.l3 = "ALL";
-      p.expTitle = "";
-      p.page = 1;
+      syncGkKnowledge(p.l1, el.value, "ALL");
       rerender();
     });
     bindVal("gk-p-l3", (el) => {
-      p.l3 = el.value;
-      p.expTitle = "";
-      p.page = 1;
+      syncGkKnowledge(p.l1, p.l2, el.value);
       rerender();
     });
 
@@ -2585,15 +3457,15 @@
       })
     );
     bindVal("gk-p-yrmin", (el) => {
-      p.yrMin = Number(el.value);
-      if (p.yrMin > p.yrMax) p.yrMax = p.yrMin;
-      p.page = 1;
+      const mn = Number(el.value);
+      const mx = mn > p.yrMax ? mn : p.yrMax;
+      syncGkSharedFilters({ yrMin: mn, yrMax: mx });
       rerender();
     });
     bindVal("gk-p-yrmax", (el) => {
-      p.yrMax = Number(el.value);
-      if (p.yrMax < p.yrMin) p.yrMin = p.yrMax;
-      p.page = 1;
+      const mx = Number(el.value);
+      const mn = mx < p.yrMin ? mx : p.yrMin;
+      syncGkSharedFilters({ yrMin: mn, yrMax: mx });
       rerender();
     });
 
@@ -2613,8 +3485,7 @@
     );
     document.querySelectorAll("[data-gk-ptr]").forEach((b) =>
       b.addEventListener("click", () => {
-        p.tracks = toggleArr(p.tracks, b.getAttribute("data-gk-ptr"));
-        p.page = 1;
+        syncGkSharedFilters({ tracks: toggleArr(p.tracks, b.getAttribute("data-gk-ptr")) });
         rerender();
       })
     );
@@ -2627,8 +3498,7 @@
     );
     document.querySelectorAll("[data-gk-pseries]").forEach((b) =>
       b.addEventListener("click", () => {
-        p.series = toggleArr(p.series, b.getAttribute("data-gk-pseries"));
-        p.page = 1;
+        syncGkSharedFilters({ series: toggleArr(p.series, b.getAttribute("data-gk-pseries")) });
         rerender();
       })
     );
@@ -2637,16 +3507,14 @@
     if (allBtn)
       allBtn.addEventListener("click", (e) => {
         e.preventDefault();
-        p.series = allSeries.slice();
-        p.page = 1;
+        syncGkSharedFilters({ series: allSeries.slice() });
         rerender();
       });
     const natBtn = document.getElementById("gk-p-series-nat");
     if (natBtn)
       natBtn.addEventListener("click", (e) => {
         e.preventDefault();
-        p.series = getGkDefaultSeriesForPreset("全部教育部全国卷（含甲/3卷）");
-        p.page = 1;
+        syncGkSharedFilters({ series: getGkDefaultSeriesForPreset("全部教育部全国卷（含甲/3卷）") });
         rerender();
       });
 
@@ -2704,13 +3572,36 @@
       })
     );
 
-    document.querySelectorAll("#gk-tab-body .status-actions [data-set-status]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const itemId = b.closest(".status-actions").getAttribute("data-item-id");
-        handleStatusClick(itemId, b.getAttribute("data-set-status"), PROGRESS.gk, STORAGE_KEYS.gk);
-        rerender();
-      })
-    );
+    const bindGkStatusBtns = () => {
+      const bodyEl = document.getElementById("gk-tab-body");
+      document.querySelectorAll("#gk-tab-body .status-actions [data-set-status]").forEach((b) => {
+        if (b.dataset.gkBound === "1") return;
+        b.dataset.gkBound = "1";
+        b.addEventListener("click", () => {
+          const itemId = b.closest(".status-actions").getAttribute("data-item-id");
+          applyStatusUpdatePreserveOpen({
+            itemId,
+            targetStatus: b.getAttribute("data-set-status"),
+            progressMap: PROGRESS.gk,
+            storageKey: STORAGE_KEYS.gk,
+            allItems: sortedAll,
+            idKey: "question_id",
+            statusFilter: p.statusFilter,
+            unitLabel: "题",
+            rootEl: bodyEl,
+            cardAttr: "data-gk-qid",
+            onFilterChipClick: (code) => {
+              p.statusFilter = code;
+              p.page = 1;
+              rerender();
+            },
+            onRebindStatusBtns: bindGkStatusBtns,
+            rerender,
+          });
+        });
+      });
+    };
+    bindGkStatusBtns();
 
     const expNEl = document.getElementById("gk-exp-n");
     const expTEl = document.getElementById("gk-exp-title");
@@ -2939,7 +3830,7 @@
         <details class="inner-fold" style="margin-bottom:8px;">
           <summary>📄 查看所属完整大题全部背景与资料（${pq.year}年 ${esc(pq.qtype)}第${pq.sec_qno}题 · 共${fmtNum(pq.points, 1)}分）</summary>
           <div class="inner-fold-body">
-            <div class="readable-text">${esc(pq.stem)}</div>
+            ${renderAnnotatableCpaStemHtml(pq.question_id, pq.stem, pq.qtype || "")}
           </div>
         </details>
       `;
@@ -3043,23 +3934,15 @@
     }
 
     let playsBlock = "";
-    const qPlayRefs = (DATA.cpaPlaybooks && DATA.cpaPlaybooks.question_to_plays && DATA.cpaPlaybooks.question_to_plays[q.question_id]) || [];
-    if (qPlayRefs.length) {
-      const cardsHtml = qPlayRefs
-        .map((ref) => {
-          const chPb = DATA.cpaPlaybooks.chapters && DATA.cpaPlaybooks.chapters[ref.chapter_id];
-          let playObj = null;
-          if (chPb) {
-            for (const stg of chPb.stages || []) {
-              const found = (stg.plays || []).find((x) => x.play_id === ref.play_id);
-              if (found) {
-                playObj = found;
-                break;
-              }
-            }
-          }
-          if (!playObj) return "";
-          const entriesHtml = (playObj.entries || [])
+    const resolvedPlays = resolvePlaysForQuestion(q.question_id);
+    if (resolvedPlays.length) {
+      const cardsHtml = resolvedPlays
+        .map(({ chapterId, play: np }) => {
+          const titleTxt = np.id ? `${np.id} ${np.title}` : np.title;
+          const stepsHtml = np.steps.length
+            ? `<ol class="playbook-steps">${np.steps.map((st) => `<li>${formatInlineMdLite(st)}</li>`).join("")}</ol>`
+            : "";
+          const entriesHtml = np.entries
             .map((e) => {
               const lines = (e.lines || []).map((ln) => ({
                 side: ln.side || "借",
@@ -3069,18 +3952,20 @@
               return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
             })
             .join("");
-          const trapsHtml = (playObj.traps || []).length
-            ? `<ul class="playbook-traps">${playObj.traps.map((tr) => `<li>⚠️ ${esc(tr)}</li>`).join("")}</ul>`
+          const pitfallsHtml = np.pitfalls.length
+            ? `<ul class="playbook-traps">${np.pitfalls.map((tr) => `<li>⚠️ ${formatInlineMdLite(stripLeadingWarn(tr))}</li>`).join("")}</ul>`
             : "";
           return `
             <div class="playbook-play-card">
               <div class="playbook-play-head">
-                <strong>${esc(playObj.play_id)} · ${esc(playObj.title)}</strong>
-                <button type="button" class="btn btn-sm btn-ghost" data-jump-notes-ch="${esc(ref.chapter_id)}">📝 去笔记区看本章套路</button>
+                <strong>${esc(titleTxt)}</strong>
+                ${np.freqTag ? `<span class="playbook-freq-badge">${esc(np.freqTag)}</span>` : ""}
+                <button type="button" class="btn btn-sm btn-ghost" data-jump-notes-ch="${esc(chapterId)}">📝 去笔记区看本章套路</button>
               </div>
-              <div style="font-size:12.5px;color:#475569;"><strong>触发条件：</strong>${esc(playObj.trigger || "")}</div>
+              ${np.trigger ? `<div style="font-size:12.5px;color:#475569;margin-bottom:4px;"><strong>触发条件：</strong>${formatInlineMdLite(np.trigger)}</div>` : ""}
+              ${stepsHtml}
               ${entriesHtml}
-              ${trapsHtml}
+              ${pitfallsHtml}
             </div>`;
         })
         .filter(Boolean)
@@ -3088,7 +3973,7 @@
       if (cardsHtml) {
         playsBlock = `
           <details class="inner-fold" style="margin-top:8px;">
-            <summary>🧭 本题对应实战套路卡（${qPlayRefs.length}条）</summary>
+            <summary>🧭 本题对应实战套路卡（${resolvedPlays.length}条）</summary>
             <div class="inner-fold-body">${cardsHtml}</div>
           </details>`;
       }
@@ -3118,6 +4003,135 @@
     `;
   }
 
+  function syncCpaKnowledge(l1, l2, l3, source = "") {
+    if (!DATA.cpaTax) return;
+    const tmaps = buildCpaMaps();
+    let v1 = l1 && l1 !== "ALL" ? l1 : "ALL";
+    let v2 = l2 && l2 !== "ALL" ? l2 : "ALL";
+    let v3 = l3 && l3 !== "ALL" ? l3 : "ALL";
+    if (v3 !== "ALL" && tmaps.l3[v3]) {
+      if (v2 === "ALL") v2 = tmaps.l3[v3].l2_id;
+      if (v1 === "ALL") v1 = tmaps.l3[v3].l1_id;
+    }
+    if (v2 !== "ALL" && tmaps.l2[v2] && v1 === "ALL") {
+      v1 = tmaps.l2[v2].l1_id;
+    }
+    STATE.cpa.dash.dL1 = v1 === "ALL" ? null : v1;
+    STATE.cpa.dash.dL2 = v2 === "ALL" ? null : v2;
+    STATE.cpa.dash.dL3 = v3 === "ALL" ? null : v3;
+    STATE.cpa.dash.page = 1;
+
+    STATE.cpa.prac.l1 = v1;
+    STATE.cpa.prac.l2 = v2;
+    STATE.cpa.prac.l3 = v3;
+    STATE.cpa.prac.expTitle = "";
+    STATE.cpa.prac.page = 1;
+
+    STATE.cpa.tb.l1 = v1;
+    STATE.cpa.tb.l2 = v2;
+    STATE.cpa.tb.l3 = v3;
+    STATE.cpa.tb.sec = "ALL";
+    STATE.cpa.tb.expandAll = false;
+    STATE.cpa.tb.page = 1;
+
+    if (source !== "notes" && v2 !== "ALL") {
+      STATE.cpa.noteScope = v2;
+    }
+  }
+
+  function syncCpaSharedFilters(patch) {
+    const d = STATE.cpa.dash;
+    const p = STATE.cpa.prac;
+    if (patch.yrMin !== undefined) {
+      d.yrMin = patch.yrMin;
+      p.yrMin = patch.yrMin;
+    }
+    if (patch.yrMax !== undefined) {
+      d.yrMax = patch.yrMax;
+      p.yrMax = patch.yrMax;
+    }
+    if (patch.qtypes !== undefined) {
+      d.qtypes = patch.qtypes.slice();
+      p.qtypes = patch.qtypes.slice();
+    }
+    d.page = 1;
+    p.page = 1;
+  }
+
+  function resetCpaGlobalFilters() {
+    const d = STATE.cpa.dash;
+    const p = STATE.cpa.prac;
+    const tb = STATE.cpa.tb;
+    d.dL1 = d.dL2 = d.dL3 = null;
+    d.yrMin = 2019;
+    d.yrMax = 2023;
+    d.qtypes = ["单选", "多选", "计算分析", "综合"];
+    d.abils = ["1级-了解", "2级-理解应用", "3级-综合实务"];
+    d.page = 1;
+
+    p.l1 = "ALL";
+    p.l2 = "ALL";
+    p.l3 = "ALL";
+    p.yrMin = 2019;
+    p.yrMax = 2023;
+    p.qtypes = ["单选", "多选", "计算分析", "综合"];
+    p.statusFilter = "all";
+    p.expTitle = "";
+    p.page = 1;
+
+    tb.l1 = "ALL";
+    tb.l2 = "ALL";
+    tb.l3 = "ALL";
+    tb.sec = "ALL";
+    tb.kw = "";
+    tb.statusFilter = "all";
+    tb.expandAll = false;
+    tb.page = 1;
+
+    STATE.cpa.noteScope = "fullbook";
+    STATE.cpa.examMapFilter = "";
+  }
+
+  function updateCpaGlobalFilterBar() {
+    const slot = document.getElementById("cpa-global-filter-bar");
+    if (!slot || !DATA.cpaTax) return;
+    const d = STATE.cpa.dash;
+    const tb = STATE.cpa.tb;
+    const tmaps = buildCpaMaps();
+    const pills = [];
+
+    if (d.dL1 && tmaps.l1[d.dL1]) pills.push(`板块：${d.dL1} ${tmaps.l1[d.dL1].name}`);
+    if (d.dL2 && tmaps.l2[d.dL2]) pills.push(`章节：${d.dL2} ${tmaps.l2[d.dL2].name}`);
+    if (d.dL3 && tmaps.l3[d.dL3]) pills.push(`考点：${tmaps.l3[d.dL3].name}`);
+    if (d.yrMin !== 2019 || d.yrMax !== 2023) pills.push(`年份：${d.yrMin}–${d.yrMax}`);
+    if (d.qtypes.length !== 4) pills.push(`题型：${d.qtypes.length ? d.qtypes.join("/") : "无"}`);
+    if (d.abils.length !== 3) pills.push(`能力：${d.abils.length ? d.abils.join("/") : "无"}`);
+    if (tb.sec !== "ALL") pills.push(`小节：${tb.sec}`);
+    if (tb.kw && tb.kw.trim()) pills.push(`例题关键词：${tb.kw.trim()}`);
+
+    if (!pills.length) {
+      slot.innerHTML = "";
+      slot.classList.add("hidden");
+      return;
+    }
+    slot.classList.remove("hidden");
+    slot.innerHTML = `
+      <div class="global-filter-bar">
+        <div class="global-filter-pills">
+          <span class="gfb-label">🔗 跨模块同步筛选：</span>
+          ${pills.map((txt) => `<span class="gfb-pill">${esc(txt)}</span>`).join("")}
+        </div>
+        <button type="button" class="btn btn-sm btn-ghost" id="cpa-global-reset-btn">↺ 重置全部筛选</button>
+      </div>
+    `;
+    document.getElementById("cpa-global-reset-btn")?.addEventListener("click", () => {
+      resetCpaGlobalFilters();
+      renderCpa();
+      resizeAllCharts();
+      showToast("↺ 已重置全部 CPA 筛选条件");
+    });
+  }
+
   function renderCpa() {
     const root = document.getElementById("cpa-root");
     const st = STATE.cpa;
@@ -3131,17 +4145,24 @@
         <button type="button" class="subtab-btn ${st.tab === "notes" ? "active" : ""}" data-cpa-tab="notes">📝 结构化笔记（全30章·Markmap）</button>
         <button type="button" class="subtab-btn ${st.tab === "sgd" ? "active" : ""}" data-cpa-tab="sgd">🧭 个人 SGD 诊断与靶向清零</button>
       </div>
+      <div id="cpa-global-filter-bar" class="hidden"></div>
       <div id="cpa-tab-body"></div>
     `;
 
     root.querySelectorAll("[data-cpa-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (STATE.cpa.mmFullscreen) {
+          STATE.cpa.mmFullscreen = false;
+          document.body.style.overflow = "";
+        }
+        ACTIVE_CPA_PRAC_REFRESH = null;
         st.tab = btn.getAttribute("data-cpa-tab");
         renderCpa();
         resizeAllCharts();
       });
     });
 
+    updateCpaGlobalFilterBar();
     if (st.tab === "dash") renderCpaDash();
     else if (st.tab === "prac") renderCpaPrac();
     else if (st.tab === "tb") renderCpaTb();
@@ -3152,6 +4173,7 @@
   function renderCpaDash() {
     const body = document.getElementById("cpa-tab-body");
     const d = STATE.cpa.dash;
+    updateCpaGlobalFilterBar();
     const tmaps = buildCpaMaps();
     const dfAll = enrichCpaList(DATA.cpaData.questions, tmaps);
     const parentMap = {};
@@ -3268,6 +4290,17 @@
     const totalVal = Math.max(aggRows.reduce((s, r) => s + r.val, 0), 1e-9);
     aggRows.forEach((r) => (r.pct = Number(((r.val / totalVal) * 100).toFixed(1))));
 
+    if (!d.tableSort) d.tableSort = { col: "pct", dir: "desc" };
+    const ts = d.tableSort;
+    const tableRows = aggRows.slice().sort((a, b) => {
+      let cmp = 0;
+      if (ts.col === "name") cmp = compareNaturalId(a.id || a.name, b.id || b.name);
+      else if (ts.col === "pct") cmp = a.pct - b.pct || a.val - b.val;
+      else if (ts.col === "pts") cmp = a.pts - b.pts;
+      else if (ts.col === "qCount") cmp = a.qCount - b.qCount;
+      return ts.dir === "asc" ? cmp : -cmp;
+    });
+
     const crumbs = [{ label: "🌐 全部六大板块（L1）", lvl: 0 }];
     if (d.dL1) crumbs.push({ label: `📁 ${tmaps.l1[d.dL1].name}`, lvl: 1 });
     if (d.dL2) crumbs.push({ label: `📘 ${tmaps.l2[d.dL2].name}`, lvl: 2 });
@@ -3338,9 +4371,14 @@
           <div class="chart-head"><h3>📋 当前层级占比明细</h3></div>
           <div class="table-wrap">
             <table class="data-table">
-              <thead><tr><th>模块/考点（点击下钻）</th><th class="num-col">占比%</th><th class="num-col">分值</th><th class="num-col">考点项数</th></tr></thead>
+              <thead><tr>
+                ${renderSortTh("模块/考点（点击下钻）", "name", ts, "data-cpa-tsort")}
+                ${renderSortTh("占比%", "pct", ts, "data-cpa-tsort", "num-col")}
+                ${renderSortTh("分值", "pts", ts, "data-cpa-tsort", "num-col")}
+                ${renderSortTh("考点项数", "qCount", ts, "data-cpa-tsort", "num-col")}
+              </tr></thead>
               <tbody>
-                ${aggRows
+                ${tableRows
                   .map(
                     (r) => `<tr class="clickable-row ${nextLevel === "L3" && d.dL3 === r.id ? "selected-row" : ""}" data-cpa-drill="${esc(r.id)}">
                       <td>${esc(r.name)}</td>
@@ -3353,7 +4391,7 @@
               </tbody>
             </table>
           </div>
-          <div class="q-meta">直接点击左侧环形图扇区或表格行即可下钻；计算分析题与综合题已按小问精准分拆，同一大题下各小问分值之和严格等于该大题官方总分。</div>
+          <div class="q-meta">直接点击左侧环形图扇区或表格行即可下钻，点击表头可排序；计算分析题与综合题已按小问精准分拆，同一大题下各小问分值之和严格等于该大题官方总分。</div>
         </div>
       </div>
 
@@ -3387,7 +4425,7 @@
               <details class="q-expander">
                 <summary>${esc(formatCpaTitle(q, true))}</summary>
                 <div class="q-expander-inner">
-                  <div class="readable-text">${esc(q.stem)}</div>
+                  ${renderAnnotatableCpaStemHtml(q.question_id, q.stem, q.qtype)}
                   ${cpaCardExtrasHtml(q, tmaps, parentMap)}
                 </div>
               </details>
@@ -3403,18 +4441,13 @@
     if (d.chartKind === "pie") {
       renderDonutChart("cpa-main-chart", aggRows, chartTitle, (clickedId) => {
         if (nextLevel === "L1" && clickedId !== d.dL1) {
-          d.dL1 = clickedId;
-          d.dL2 = d.dL3 = null;
-          d.page = 1;
+          syncCpaKnowledge(clickedId, "ALL", "ALL", "dash");
           renderCpaDash();
         } else if (nextLevel === "L2" && clickedId !== d.dL2) {
-          d.dL2 = clickedId;
-          d.dL3 = null;
-          d.page = 1;
+          syncCpaKnowledge(d.dL1, clickedId, "ALL", "dash");
           renderCpaDash();
         } else if (nextLevel === "L3" && clickedId !== d.dL3) {
-          d.dL3 = clickedId;
-          d.page = 1;
+          syncCpaKnowledge(d.dL1, d.dL2, clickedId, "dash");
           renderCpaDash();
         }
       });
@@ -3479,22 +4512,21 @@
     const y2 = document.getElementById("cpa-d-yrmax");
     if (y1 && y2) {
       y1.addEventListener("change", () => {
-        d.yrMin = Number(y1.value);
-        if (d.yrMin > d.yrMax) d.yrMax = d.yrMin;
-        d.page = 1;
+        const mn = Number(y1.value);
+        const mx = mn > d.yrMax ? mn : d.yrMax;
+        syncCpaSharedFilters({ yrMin: mn, yrMax: mx });
         rerender();
       });
       y2.addEventListener("change", () => {
-        d.yrMax = Number(y2.value);
-        if (d.yrMax < d.yrMin) d.yrMin = d.yrMax;
-        d.page = 1;
+        const mx = Number(y2.value);
+        const mn = mx < d.yrMin ? mx : d.yrMin;
+        syncCpaSharedFilters({ yrMin: mn, yrMax: mx });
         rerender();
       });
     }
     document.querySelectorAll("[data-cpa-dqt]").forEach((b) =>
       b.addEventListener("click", () => {
-        d.qtypes = toggleArr(d.qtypes, b.getAttribute("data-cpa-dqt"));
-        d.page = 1;
+        syncCpaSharedFilters({ qtypes: toggleArr(d.qtypes, b.getAttribute("data-cpa-dqt")) });
         rerender();
       })
     );
@@ -3515,27 +4547,24 @@
     document.querySelectorAll("[data-cpa-crumb]").forEach((b) =>
       b.addEventListener("click", () => {
         const lvl = Number(b.getAttribute("data-cpa-crumb"));
-        if (lvl === 0) d.dL1 = d.dL2 = d.dL3 = null;
-        else if (lvl === 1) d.dL2 = d.dL3 = null;
-        else if (lvl === 2) d.dL3 = null;
-        d.page = 1;
+        if (lvl === 0) syncCpaKnowledge("ALL", "ALL", "ALL", "dash");
+        else if (lvl === 1) syncCpaKnowledge(d.dL1, "ALL", "ALL", "dash");
+        else if (lvl === 2) syncCpaKnowledge(d.dL1, d.dL2, "ALL", "dash");
         rerender();
       })
     );
     const bk = document.getElementById("cpa-back-btn");
     if (bk)
       bk.addEventListener("click", () => {
-        if (d.dL3) d.dL3 = null;
-        else if (d.dL2) d.dL2 = null;
-        else d.dL1 = null;
-        d.page = 1;
+        if (d.dL3) syncCpaKnowledge(d.dL1, d.dL2, "ALL", "dash");
+        else if (d.dL2) syncCpaKnowledge(d.dL1, "ALL", "ALL", "dash");
+        else syncCpaKnowledge("ALL", "ALL", "ALL", "dash");
         rerender();
       });
     const rs = document.getElementById("cpa-reset-btn");
     if (rs)
       rs.addEventListener("click", () => {
-        d.dL1 = d.dL2 = d.dL3 = null;
-        d.page = 1;
+        syncCpaKnowledge("ALL", "ALL", "ALL", "dash");
         rerender();
       });
     document.querySelectorAll("[data-cpa-ckind]").forEach((b) =>
@@ -3544,19 +4573,32 @@
         rerender();
       })
     );
+    document.querySelectorAll("[data-cpa-tsort]").forEach((th) =>
+      th.addEventListener("click", () => {
+        const col = th.getAttribute("data-cpa-tsort");
+        if (!d.tableSort) d.tableSort = { col: "pct", dir: "desc" };
+        toggleTableSort(d.tableSort, col, col === "name" ? "asc" : "desc");
+        rerender();
+      })
+    );
+    document.querySelectorAll("[data-cpa-mapsort]").forEach((th) =>
+      th.addEventListener("click", () => {
+        const col = th.getAttribute("data-cpa-mapsort");
+        if (!STATE.cpa.examMapSort) STATE.cpa.examMapSort = { col: "chapter", dir: "asc" };
+        toggleTableSort(STATE.cpa.examMapSort, col, col === "chapter" || col === "topic" ? "asc" : "desc");
+        rerender();
+      })
+    );
     document.querySelectorAll("[data-cpa-drill]").forEach((tr) =>
       tr.addEventListener("click", () => {
         const cid = tr.getAttribute("data-cpa-drill");
         if (nextLevel === "L1") {
-          d.dL1 = cid;
-          d.dL2 = d.dL3 = null;
+          syncCpaKnowledge(cid, "ALL", "ALL", "dash");
         } else if (nextLevel === "L2") {
-          d.dL2 = cid;
-          d.dL3 = null;
+          syncCpaKnowledge(d.dL1, cid, "ALL", "dash");
         } else if (nextLevel === "L3") {
-          d.dL3 = d.dL3 === cid ? null : cid;
+          syncCpaKnowledge(d.dL1, d.dL2, d.dL3 === cid ? "ALL" : cid, "dash");
         }
-        d.page = 1;
         rerender();
       })
     );
@@ -3586,8 +4628,10 @@
   function renderCpaPrac() {
     const body = document.getElementById("cpa-tab-body");
     const p = STATE.cpa.prac;
+    updateCpaGlobalFilterBar();
     const tax = DATA.cpaTax;
     const tmaps = buildCpaMaps();
+    const l1Sorted = (tax.l1_themes || []).slice().sort((a, b) => compareNaturalId(a.id, b.id));
     const dfSub = enrichCpaList(DATA.cpaData.questions, tmaps);
     const parentSubj = DATA.cpaData.parent_subjective_questions || [];
     const parentMap = {};
@@ -3662,10 +4706,10 @@
               </div>
             </div>
             <div class="field-group" style="grid-column: span 2;">
-              <span class="field-label">练习视图模式</span>
+              <span class="field-label">模式</span>
               <div class="chip-group">
-                <button type="button" class="chip ${p.mode === "stu" ? "active" : ""}" data-cpa-pmode="stu">🧑‍🎓 自练视图（隐藏答案）</button>
-                <button type="button" class="chip ${p.mode === "coach" ? "active" : ""}" data-cpa-pmode="coach">🧑‍🏫 全透视 & 组卷视图</button>
+                <button type="button" class="chip ${p.mode === "stu" ? "active" : ""}" data-cpa-pmode="stu">🧑‍🎓 刷题模式</button>
+                <button type="button" class="chip ${p.mode === "coach" ? "active" : ""}" data-cpa-pmode="coach">🧑‍🏫 教师/组卷模式</button>
               </div>
             </div>
           </div>
@@ -3675,7 +4719,7 @@
               <span class="field-label">第1层：六大板块</span>
               <select id="cpa-p-l1">
                 <option value="ALL">全部板块</option>
-                ${tax.l1_themes.map((x) => `<option value="${esc(x.id)}" ${p.l1 === x.id ? "selected" : ""}>${esc(x.id)} ${esc(x.name)}</option>`).join("")}
+                ${l1Sorted.map((x) => `<option value="${esc(x.id)}" ${p.l1 === x.id ? "selected" : ""}>${esc(x.id)} ${esc(x.name)}</option>`).join("")}
               </select>
             </div>
             <div class="field-group">
@@ -3729,7 +4773,7 @@
     if (sortedAll.length === 0) {
       html += `<div class="empty-state">当前条件下没有匹配的 CPA 真题。</div>`;
       body.innerHTML = html;
-      bindCpaPracEvents([], 1, defaultExpTitle);
+      bindCpaPracEvents([], [], 1, defaultExpTitle);
       return;
     }
 
@@ -3738,7 +4782,7 @@
     if (tot === 0) {
       html += `<div class="empty-state">当前作答状态筛选下暂无 CPA 题目，请切换上方状态标签或先练习标记。</div>`;
       body.innerHTML = html;
-      bindCpaPracEvents(filtered, pTot, defaultExpTitle);
+      bindCpaPracEvents(sortedAll, filtered, pTot, defaultExpTitle);
       return;
     }
 
@@ -3769,7 +4813,7 @@
     html += `
       <div class="toolbar">
         <div class="toolbar-left" data-pager="cpa-prac">
-          ${buildPagerHtml(p.page, pTot, tot, "项", `排序：${p.sort}`)}
+          ${buildPagerHtml(p.page, pTot, tot, "项")}
         </div>
       </div>
     `;
@@ -3793,7 +4837,7 @@
         return `
           <div class="q-card" data-cpa-qid="${esc(q.question_id)}">
             <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(hdr)}</span></div>
-            <div class="readable-text">${esc(q.stem)}</div>
+            ${renderAnnotatableCpaStemHtml(q.question_id, q.stem, q.qtype)}
             ${bodyBlock}
             ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
           </div>
@@ -3802,10 +4846,10 @@
       .join("");
 
     body.innerHTML = html;
-    bindCpaPracEvents(filtered, pTot, defaultExpTitle);
+    bindCpaPracEvents(sortedAll, filtered, pTot, defaultExpTitle);
   }
 
-  function bindCpaPracEvents(filtered, pTot, defaultExpTitle) {
+  function bindCpaPracEvents(sortedAll, filtered, pTot, defaultExpTitle) {
     const p = STATE.cpa.prac;
     const rerender = () => renderCpaPrac();
 
@@ -3828,24 +4872,15 @@
       })
     );
     bindVal("cpa-p-l1", (el) => {
-      p.l1 = el.value;
-      p.l2 = "ALL";
-      p.l3 = "ALL";
-      p.expTitle = "";
-      p.page = 1;
+      syncCpaKnowledge(el.value, "ALL", "ALL", "prac");
       rerender();
     });
     bindVal("cpa-p-l2", (el) => {
-      p.l2 = el.value;
-      p.l3 = "ALL";
-      p.expTitle = "";
-      p.page = 1;
+      syncCpaKnowledge(p.l1, el.value, "ALL", "prac");
       rerender();
     });
     bindVal("cpa-p-l3", (el) => {
-      p.l3 = el.value;
-      p.expTitle = "";
-      p.page = 1;
+      syncCpaKnowledge(p.l1, p.l2, el.value, "prac");
       rerender();
     });
     bindVal("cpa-p-sort", (el) => {
@@ -3860,15 +4895,15 @@
         rerender();
       });
     bindVal("cpa-p-yrmin", (el) => {
-      p.yrMin = Number(el.value);
-      if (p.yrMin > p.yrMax) p.yrMax = p.yrMin;
-      p.page = 1;
+      const mn = Number(el.value);
+      const mx = mn > p.yrMax ? mn : p.yrMax;
+      syncCpaSharedFilters({ yrMin: mn, yrMax: mx });
       rerender();
     });
     bindVal("cpa-p-yrmax", (el) => {
-      p.yrMax = Number(el.value);
-      if (p.yrMax < p.yrMin) p.yrMin = p.yrMax;
-      p.page = 1;
+      const mx = Number(el.value);
+      const mn = mx < p.yrMin ? mx : p.yrMin;
+      syncCpaSharedFilters({ yrMin: mn, yrMax: mx });
       rerender();
     });
     document.querySelectorAll("[data-cpa-pqt]").forEach((b) =>
@@ -3877,8 +4912,7 @@
         const s = new Set(p.qtypes);
         if (s.has(val)) s.delete(val);
         else s.add(val);
-        p.qtypes = Array.from(s);
-        p.page = 1;
+        syncCpaSharedFilters({ qtypes: Array.from(s) });
         rerender();
       })
     );
@@ -3903,13 +4937,57 @@
         rerender();
       })
     );
-    document.querySelectorAll("#cpa-tab-body .status-actions [data-set-status]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const itemId = b.closest(".status-actions").getAttribute("data-item-id");
-        handleStatusClick(itemId, b.getAttribute("data-set-status"), PROGRESS.cpa, STORAGE_KEYS.cpa);
-        rerender();
-      })
-    );
+    const bindCpaPracStatusBtns = () => {
+      const bodyEl = document.getElementById("cpa-tab-body");
+      document.querySelectorAll("#cpa-tab-body .status-actions [data-set-status]").forEach((b) => {
+        if (b.dataset.pracBound === "1") return;
+        b.dataset.pracBound = "1";
+        b.addEventListener("click", () => {
+          const itemId = b.closest(".status-actions").getAttribute("data-item-id");
+          applyStatusUpdatePreserveOpen({
+            itemId,
+            targetStatus: b.getAttribute("data-set-status"),
+            progressMap: PROGRESS.cpa,
+            storageKey: STORAGE_KEYS.cpa,
+            allItems: sortedAll,
+            idKey: "question_id",
+            statusFilter: p.statusFilter,
+            unitLabel: "项",
+            rootEl: bodyEl,
+            cardAttr: "data-cpa-qid",
+            onFilterChipClick: (code) => {
+              p.statusFilter = code;
+              p.page = 1;
+              rerender();
+            },
+            onRebindStatusBtns: bindCpaPracStatusBtns,
+            rerender,
+          });
+        });
+      });
+    };
+    bindCpaPracStatusBtns();
+    ACTIVE_CPA_PRAC_REFRESH = () => {
+      const bodyEl = document.getElementById("cpa-tab-body");
+      if (bodyEl && STATE.subject === "cpa" && STATE.cpa.tab === "prac") {
+        const oldPanel = bodyEl.querySelector(".progress-panel");
+        if (oldPanel) {
+          const tmp = document.createElement("div");
+          tmp.innerHTML = buildStatusPanelHtml(sortedAll, "question_id", PROGRESS.cpa, p.statusFilter, "项");
+          if (tmp.firstElementChild) {
+            oldPanel.replaceWith(tmp.firstElementChild);
+            bodyEl.querySelectorAll("[data-role='status-filter-chips'] [data-status-code]").forEach((chip) => {
+              chip.addEventListener("click", () => {
+                p.statusFilter = chip.getAttribute("data-status-code");
+                p.page = 1;
+                rerender();
+              });
+            });
+          }
+        }
+        bindCpaPracStatusBtns();
+      }
+    };
 
     const expN = document.getElementById("cpa-exp-n");
     const expT = document.getElementById("cpa-exp-title");
@@ -3982,8 +5060,10 @@
   function renderCpaTb() {
     const body = document.getElementById("cpa-tab-body");
     const tb = STATE.cpa.tb;
+    updateCpaGlobalFilterBar();
     const tax = DATA.cpaTax;
     const tmaps = buildCpaMaps();
+    const l1Sorted = (tax.l1_themes || []).slice().sort((a, b) => compareNaturalId(a.id, b.id));
     const pstats = DATA.cpaExamples.stats || {};
     const exs = DATA.cpaExamples.examples || [];
 
@@ -4080,7 +5160,7 @@
               <span class="field-label">第1层：六大板块</span>
               <select id="cpa-tb-l1">
                 <option value="ALL">全部板块</option>
-                ${tax.l1_themes.map((x) => `<option value="${esc(x.id)}" ${tb.l1 === x.id ? "selected" : ""}>${esc(x.id)} ${esc(x.name)}</option>`).join("")}
+                ${l1Sorted.map((x) => `<option value="${esc(x.id)}" ${tb.l1 === x.id ? "selected" : ""}>${esc(x.id)} ${esc(x.name)}</option>`).join("")}
               </select>
             </div>
             <div class="field-group">
@@ -4118,7 +5198,7 @@
     if (tmp.length === 0) {
       html += `<div class="empty-state">当前条件下没有匹配的教材例题。</div>`;
       body.innerHTML = html;
-      bindCpaTbEvents(1);
+      bindCpaTbEvents([], 1);
       return;
     }
 
@@ -4127,7 +5207,7 @@
     if (exTot === 0) {
       html += `<div class="empty-state">当前作答状态筛选下暂无教材例题，请切换上方状态标签或先练习标记。</div>`;
       body.innerHTML = html;
-      bindCpaTbEvents(pgTot);
+      bindCpaTbEvents(tmp, pgTot);
       return;
     }
 
@@ -4197,10 +5277,10 @@
     body.innerHTML = html;
     // Hydrate any auto-opened example cards immediately
     body.querySelectorAll("details[open][data-lazy-gallery]").forEach((det) => hydrateScanGallery(det));
-    bindCpaTbEvents(pgTot);
+    bindCpaTbEvents(tmp, pgTot);
   }
 
-  function bindCpaTbEvents(pgTot) {
+  function bindCpaTbEvents(allMatched, pgTot) {
     const tb = STATE.cpa.tb;
     const rerender = () => renderCpaTb();
 
@@ -4210,27 +5290,15 @@
     };
 
     bindVal("cpa-tb-l1", (el) => {
-      tb.l1 = el.value;
-      tb.l2 = "ALL";
-      tb.l3 = "ALL";
-      tb.sec = "ALL";
-      tb.expandAll = false;
-      tb.page = 1;
+      syncCpaKnowledge(el.value, "ALL", "ALL", "tb");
       rerender();
     });
     bindVal("cpa-tb-l2", (el) => {
-      tb.l2 = el.value;
-      tb.l3 = "ALL";
-      tb.sec = "ALL";
-      tb.expandAll = false;
-      tb.page = 1;
+      syncCpaKnowledge(tb.l1, el.value, "ALL", "tb");
       rerender();
     });
     bindVal("cpa-tb-l3", (el) => {
-      tb.l3 = el.value;
-      tb.sec = "ALL";
-      tb.expandAll = false;
-      tb.page = 1;
+      syncCpaKnowledge(tb.l1, tb.l2, el.value, "tb");
       rerender();
     });
     bindVal("cpa-tb-sec", (el) => {
@@ -4294,13 +5362,37 @@
         rerender();
       })
     );
-    document.querySelectorAll("#cpa-tab-body .status-actions [data-set-status]").forEach((b) =>
-      b.addEventListener("click", () => {
-        const itemId = b.closest(".status-actions").getAttribute("data-item-id");
-        handleStatusClick(itemId, b.getAttribute("data-set-status"), PROGRESS.cpaEx, STORAGE_KEYS.cpaEx);
-        rerender();
-      })
-    );
+    const bindCpaTbStatusBtns = () => {
+      const bodyEl = document.getElementById("cpa-tab-body");
+      document.querySelectorAll("#cpa-tab-body .status-actions [data-set-status]").forEach((b) => {
+        if (b.dataset.tbBound === "1") return;
+        b.dataset.tbBound = "1";
+        b.addEventListener("click", () => {
+          const itemId = b.closest(".status-actions").getAttribute("data-item-id");
+          applyStatusUpdatePreserveOpen({
+            itemId,
+            targetStatus: b.getAttribute("data-set-status"),
+            progressMap: PROGRESS.cpaEx,
+            storageKey: STORAGE_KEYS.cpaEx,
+            allItems: allMatched,
+            idKey: "example_id",
+            statusFilter: tb.statusFilter,
+            unitLabel: "例",
+            rootEl: bodyEl,
+            cardAttr: "data-cpa-exid",
+            onFilterChipClick: (code) => {
+              tb.statusFilter = code;
+              tb.expandAll = false;
+              tb.page = 1;
+              rerender();
+            },
+            onRebindStatusBtns: bindCpaTbStatusBtns,
+            rerender,
+          });
+        });
+      });
+    };
+    bindCpaTbStatusBtns();
 
     document.querySelectorAll("[data-ex-card]").forEach((card) => {
       const btns = card.querySelectorAll("[data-ex-tab]");
@@ -4391,6 +5483,11 @@
   }
 
   async function switchSubject(subj) {
+    if (STATE.cpa.mmFullscreen) {
+      STATE.cpa.mmFullscreen = false;
+      document.body.style.overflow = "";
+    }
+    ACTIVE_CPA_PRAC_REFRESH = null;
     STATE.subject = subj;
     if (location.hash !== `#${subj}`) {
       history.replaceState(null, "", `#${subj}`);
@@ -4439,6 +5536,7 @@
         cpa_notes_custom: USER_DATA.cpaNotesCustom,
         cpa_hint_log: USER_DATA.cpaHintLog,
         cpa_cloze_self: USER_DATA.cpaClozeSelf,
+        cpa_annotations: USER_DATA.cpaAnnotations,
       };
       localStorage.setItem(STORAGE_KEYS.unified, JSON.stringify(payload));
     } catch (_) {}
@@ -4449,18 +5547,48 @@
     if (!em || !Array.isArray(em.rows) || !em.rows.length) return "";
     const years = ["2019", "2020", "2021", "2022", "2023"];
     const kw = (STATE.cpa.examMapFilter || "").trim().toLowerCase();
-    const rows = kw
+    const filteredRows = kw
       ? em.rows.filter(
           (r) =>
             (r.chapter_name || "").toLowerCase().includes(kw) ||
             (r.topic || "").toLowerCase().includes(kw) ||
             (r.chapter_id || "").toLowerCase().includes(kw)
         )
-      : em.rows;
+      : em.rows.slice();
+
+    if (!STATE.cpa.examMapSort) STATE.cpa.examMapSort = { col: "chapter", dir: "asc" };
+    const ms = STATE.cpa.examMapSort;
+    const rows = filteredRows
+      .map((r, origIdx) => ({ r, origIdx }))
+      .sort((a, b) => {
+        const ra = a.r;
+        const rb = b.r;
+        let cmp = 0;
+        if (ms.col === "chapter") {
+          cmp =
+            parseChapterNum(ra.chapter_id, ra.chapter_name) -
+              parseChapterNum(rb.chapter_id, rb.chapter_name) || a.origIdx - b.origIdx;
+        } else if (ms.col === "topic") {
+          cmp = String(ra.topic || "").localeCompare(String(rb.topic || ""), "zh-CN", { numeric: true });
+        } else if (ms.col === "freq_5y") {
+          cmp = Number(ra.freq_5y || 0) - Number(rb.freq_5y || 0);
+        } else if (ms.col.startsWith("y")) {
+          const yr = ms.col.slice(1);
+          const ia = (ra.years && ra.years[yr]) || [];
+          const ib = (rb.years && rb.years[yr]) || [];
+          cmp = ia.length - ib.length;
+          if (cmp === 0 && ia.length && ib.length) {
+            cmp = compareNaturalId(ia[0].label || "", ib[0].label || "");
+          }
+        }
+        if (cmp === 0) cmp = a.origIdx - b.origIdx;
+        return ms.dir === "asc" ? cmp : -cmp;
+      })
+      .map((x) => x.r);
 
     return `
       <details class="inner-fold" style="margin-bottom:14px;" open>
-        <summary>🗺️ 官方《五年真题详解》考点地图（共 ${em.rows.length} 条 · 点击任意年份题号直接弹窗看题）</summary>
+        <summary>🗺️ 官方《五年真题详解》考点地图（共 ${em.rows.length} 条 · 点击表头排序，点击任意年份题号直接弹窗看题）</summary>
         <div class="inner-fold-body">
           <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
             <input type="text" id="cpa-map-filter" class="gb-input" style="max-width:320px;" value="${esc(STATE.cpa.examMapFilter || "")}" placeholder="按章节或知识点关键词筛选考点地图..." />
@@ -4470,10 +5598,10 @@
             <table class="cpa-exam-map-table">
               <thead>
                 <tr>
-                  <th style="min-width:130px;">章节</th>
-                  <th style="min-width:160px;">考点主题</th>
-                  <th>5年频次</th>
-                  ${years.map((y) => `<th style="min-width:120px;">${y}</th>`).join("")}
+                  ${renderSortTh("章节", "chapter", ms, "data-cpa-mapsort", "", "min-width:130px;")}
+                  ${renderSortTh("考点主题", "topic", ms, "data-cpa-mapsort", "", "min-width:160px;")}
+                  ${renderSortTh("5年频次", "freq_5y", ms, "data-cpa-mapsort")}
+                  ${years.map((y) => renderSortTh(y, `y${y}`, ms, "data-cpa-mapsort", "", "min-width:120px;")).join("")}
                 </tr>
               </thead>
               <tbody>
@@ -4515,32 +5643,40 @@
         if (!plays.length) return "";
         const playsHtml = plays
           .map((pl) => {
-            const qids = (pl.evidence && pl.evidence.questions) || [];
-            const entriesHtml = (pl.entries || [])
-              .map((e) => {
-                const lines = (e.lines || []).map((ln) => ({
-                  side: ln.side || "借",
-                  account: ln.account || "",
-                  basis: ln.basis || "",
-                }));
-                return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
-              })
-              .join("");
-            const trapsHtml = (pl.traps || []).length
-              ? `<ul class="playbook-traps">${pl.traps.map((tr) => `<li>⚠️ ${esc(tr)}</li>`).join("")}</ul>`
+            const np = normalizePlay(pl);
+            const titleTxt = np.id ? `${np.id} ${np.title}` : np.title;
+            const stepsHtml = np.steps.length
+              ? `<ol class="playbook-steps">${np.steps.map((st) => `<li>${formatInlineMdLite(st)}</li>`).join("")}</ol>`
               : "";
-            const jumpBtn = qids.length
-              ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(qids.join(","))}" data-jump-title="${esc(pl.play_id + " " + pl.title)}">🚀 关联真题 (${qids.length}题)</button>`
+            const entriesHtml = np.entries.length
+              ? np.entries
+                  .map((e) => {
+                    const lines = (e.lines || []).map((ln) => ({
+                      side: ln.side || "借",
+                      account: ln.account || "",
+                      basis: ln.basis || "",
+                    }));
+                    return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
+                  })
+                  .join("")
+              : "";
+            const pitfallsHtml = np.pitfalls.length
+              ? `<ul class="playbook-traps">${np.pitfalls.map((tr) => `<li>⚠️ ${formatInlineMdLite(stripLeadingWarn(tr))}</li>`).join("")}</ul>`
+              : "";
+            const jumpBtn = np.qids.length
+              ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(np.qids.join(","))}" data-jump-title="${esc(titleTxt)}">🚀 关联真题 (${np.qids.length}题)</button>`
               : "";
             return `
               <div class="playbook-play-card">
                 <div class="playbook-play-head">
-                  <strong>${esc(pl.play_id)} · ${esc(pl.title)}</strong>
+                  <strong>${esc(titleTxt)}</strong>
+                  ${np.freqTag ? `<span class="playbook-freq-badge">${esc(np.freqTag)}</span>` : ""}
                   ${jumpBtn}
                 </div>
-                <div style="font-size:12.5px;color:#475569;"><strong>触发条件：</strong>${esc(pl.trigger || "")}</div>
+                ${np.trigger ? `<div style="font-size:12.5px;color:#475569;margin-bottom:4px;"><strong>触发条件：</strong>${formatInlineMdLite(np.trigger)}</div>` : ""}
+                ${stepsHtml}
                 ${entriesHtml}
-                ${trapsHtml}
+                ${pitfallsHtml}
               </div>`;
           })
           .join("");
@@ -4554,7 +5690,7 @@
     if (!stagesHtml) return "";
     return `
       <details class="inner-fold" open style="margin-bottom:12px;">
-        <summary>🧭 本章实战套路卡片视图（按骨架阶段分组 · 支持真题直达）</summary>
+        <summary>🧭 本章实战套路卡片视图（解题通法与核心思路 · 支持真题直达）</summary>
         <div class="inner-fold-body">${stagesHtml}</div>
       </details>`;
   }
@@ -4568,14 +5704,41 @@
     return s[0] + "____" + s[s.length - 1];
   }
 
-  function renderClozePlayPromptHtml(pl, tier) {
+  function renderClozePlayPromptHtml(np, tier) {
+    const hasEntries = np.entries && np.entries.length > 0;
     if (tier === "exam") {
       return `<div class="readable-text" style="padding:8px 10px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;">
-        <strong>🔴 考场盲写模式（仅给触发条件）：</strong><br/>请合书独立写出本场景涉及的全部会计分录方向、一级科目、明细科目及金额计算口径。
+        <strong>🔴 考场盲写模式（仅给触发条件）：</strong><br/>${
+          hasEntries
+            ? "请合书独立写出本场景的核心解题思路、会计分录方向、科目及金额计算口径。"
+            : "请合书独立复述本场景的判定标准、计算公式或核心解题步骤与考场红线。"
+        }
       </div>`;
     }
-    const entries = pl.entries || [];
-    return entries
+    if (!hasEntries) {
+      if (tier === "hint" && np.steps.length) {
+        return `<div class="readable-text" style="padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+          <strong>🟢 核心思路提纲提示（共 ${np.steps.length} 步，请补全要点）：</strong>
+          <ol class="playbook-steps" style="margin-top:4px;">${np.steps
+            .map((st) => {
+              const plain = String(st).replace(/\*\*|`/g, "");
+              const colonIdx = plain.search(/[:：]/);
+              const lead = colonIdx > 0 && colonIdx <= 18 ? plain.slice(0, colonIdx + 1) : plain.slice(0, 10);
+              return `<li>${esc(lead)} <code>________</code></li>`;
+            })
+            .join("")}</ol>
+        </div>`;
+      }
+      if (tier === "standard") {
+        return `<div class="readable-text" style="padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+          <strong>🔵 核心通法自测：</strong>请合书按步骤口述/默写本考点的判定逻辑与核心思路（共 <strong>${Math.max(np.steps.length, 1)}</strong> 步）及常见易错坑。
+        </div>`;
+      }
+      return `<div class="readable-text" style="padding:8px 10px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+        <strong>🟠 全白板默写：</strong>请独立写出完整解题思路、口径公式与考场刹车红线。
+      </div>`;
+    }
+    return np.entries
       .map((e) => {
         const lines = (e.lines || []).map((ln) => {
           const rawAcct = ln.account || "";
@@ -4585,7 +5748,7 @@
             return { side: rawSide, account: _maskAcctHint(rawAcct), basis: rawBasis };
           }
           if (tier === "standard") {
-            return { side: "？", account: "________", basis: rawBasis ? "（口径自填）" : "" };
+            return { side: "？", account: "________", basis: rawBasis ? "口径自填" : "" };
           }
           return { side: "？", account: "________", basis: "" };
         });
@@ -4603,30 +5766,30 @@
     const allPlays = [];
     for (const stg of chPb.stages) {
       for (const pl of stg.plays || []) {
-        allPlays.push({ stageTitle: stg.title || stg.stage_id || "", pl });
+        allPlays.push({ stageTitle: stg.title || stg.stage_id || "", np: normalizePlay(pl) });
       }
     }
     if (!allPlays.length) return "";
 
     let okCnt = 0;
     let forgotCnt = 0;
-    for (const { pl } of allPlays) {
-      const rec = USER_DATA.cpaClozeSelf[pl.play_id];
+    for (const { np } of allPlays) {
+      const rec = USER_DATA.cpaClozeSelf[np.id];
       if (rec) {
         if (rec.ok) okCnt++;
         else forgotCnt++;
       }
     }
 
-    const filtered = allPlays.filter(({ pl }) => {
-      const rec = USER_DATA.cpaClozeSelf[pl.play_id];
+    const filtered = allPlays.filter(({ np }) => {
+      const rec = USER_DATA.cpaClozeSelf[np.id];
       if (filterMode === "forgot") return rec && rec.ok === false;
       if (filterMode === "todo") return !rec;
       return true;
     });
 
     const tiers = [
-      ["hint", "🟢 入门（遮科目）"],
+      ["hint", "🟢 入门（遮科目/要点）"],
       ["standard", "🔵 标准（遮借贷+方向）"],
       ["blank", "🟠 进阶（全白板默写）"],
       ["exam", "🔴 考场（仅给触发条件）"],
@@ -4649,16 +5812,21 @@
         </div>
       </div>
       <div class="muted" style="font-size:12.5px;margin-bottom:10px;">
-        自测进度：✅ 会了 <strong>${okCnt}</strong> / ${allPlays.length} ｜ ❌ 忘了 <strong>${forgotCnt}</strong>（记录本地持久化并计入 SGD 诊断）
+        解题通法与核心思路自测进度：✅ 会了 <strong>${okCnt}</strong> / ${allPlays.length} ｜ ❌ 忘了 <strong>${forgotCnt}</strong>（记录本地持久化并计入 SGD 诊断）
       </div>
       ${
         filtered.length
           ? filtered
-              .map(({ stageTitle, pl }) => {
-                const rec = USER_DATA.cpaClozeSelf[pl.play_id];
+              .map(({ stageTitle, np }) => {
+                const pid = np.id || np.title;
+                const titleTxt = np.id ? `${np.id} ${np.title}` : np.title;
+                const rec = USER_DATA.cpaClozeSelf[pid];
                 const cardCls = rec ? (rec.ok ? "is-ok" : "is-forgot") : "";
                 const statusTxt = rec ? (rec.ok ? "✅ 上次：会了" : "❌ 上次：忘了") : "⬜ 未自测";
-                const fullEntriesHtml = (pl.entries || [])
+                const stepsHtml = np.steps.length
+                  ? `<div style="font-size:12.5px;font-weight:600;color:#166534;margin-bottom:4px;">🧭 解题通法与核心思路：</div><ol class="playbook-steps">${np.steps.map((s) => `<li>${formatInlineMdLite(s)}</li>`).join("")}</ol>`
+                  : "";
+                const fullEntriesHtml = np.entries
                   .map((e) => {
                     const lines = (e.lines || []).map((ln) => ({
                       side: ln.side || "借",
@@ -4668,28 +5836,31 @@
                     return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
                   })
                   .join("");
-                const trapsHtml = (pl.traps || []).length
-                  ? `<ul class="playbook-traps">${pl.traps.map((tr) => `<li>⚠️ ${esc(tr)}</li>`).join("")}</ul>`
+                const pitfallsHtml = np.pitfalls.length
+                  ? `<ul class="playbook-traps">${np.pitfalls.map((tr) => `<li>⚠️ ${formatInlineMdLite(stripLeadingWarn(tr))}</li>`).join("")}</ul>`
                   : "";
+                const revealLabel = np.entries.length ? "👁️ 揭晓核心思路与分录" : "👁️ 揭晓核心思路与易错坑";
                 return `
-                  <div class="cloze-card ${cardCls}" data-cloze-card="${esc(pl.play_id)}">
-                    <div class="playbook-play-head">
-                      <div>
-                        <strong>${esc(pl.play_id)} · ${esc(pl.title)}</strong>
-                        <span class="muted" style="font-size:12px;margin-left:6px;">[${esc(stageTitle)}]</span>
+                  <div class="cloze-card ${cardCls}" data-cloze-card="${esc(pid)}">
+                    <div class="playbook-play-head space-between">
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <strong>${esc(titleTxt)}</strong>
+                        ${np.freqTag ? `<span class="playbook-freq-badge">${esc(np.freqTag)}</span>` : ""}
+                        <span class="muted" style="font-size:12px;">[${esc(stageTitle)}]</span>
                       </div>
                       <span class="muted" style="font-size:12px;">${statusTxt}</span>
                     </div>
-                    <div style="font-size:13px;color:#334155;margin-bottom:6px;"><strong>触发条件：</strong>${esc(pl.trigger || "")}</div>
-                    ${renderClozePlayPromptHtml(pl, tier)}
+                    ${np.trigger ? `<div style="font-size:13px;color:#334155;margin-bottom:6px;"><strong>触发条件：</strong>${formatInlineMdLite(np.trigger)}</div>` : ""}
+                    ${renderClozePlayPromptHtml(np, tier)}
                     <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;">
-                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-reveal="${esc(pl.play_id)}">👁️ 揭晓完整分录与易错坑</button>
-                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-rate="${esc(pl.play_id)}" data-rate-ok="1">✅ 会了</button>
-                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-rate="${esc(pl.play_id)}" data-rate-ok="0">❌ 忘了</button>
+                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-reveal="${esc(pid)}">${revealLabel}</button>
+                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-rate="${esc(pid)}" data-rate-ok="1">✅ 会了</button>
+                      <button type="button" class="btn btn-sm btn-ghost" data-cloze-rate="${esc(pid)}" data-rate-ok="0">❌ 忘了</button>
                     </div>
-                    <div class="cloze-reveal-box hidden" data-cloze-answer="${esc(pl.play_id)}">
+                    <div class="cloze-reveal-box hidden" data-cloze-answer="${esc(pid)}">
+                      ${stepsHtml}
                       ${fullEntriesHtml}
-                      ${trapsHtml}
+                      ${pitfallsHtml}
                     </div>
                   </div>`;
               })
@@ -4699,9 +5870,30 @@
     `;
   }
 
+  function toggleMarkmapFullscreen(forceVal) {
+    const st = STATE.cpa;
+    const next = typeof forceVal === "boolean" ? forceVal : !st.mmFullscreen;
+    st.mmFullscreen = next;
+    const shell = document.getElementById("cpa-markmap-shell");
+    const btn = document.getElementById("cpa-mm-fullscreen");
+    if (shell) shell.classList.toggle("is-fullscreen", next);
+    if (btn) {
+      btn.textContent = next ? "✖ 退出全屏 (Esc)" : "⛶ 全屏";
+      btn.classList.toggle("btn-danger-solid", next);
+      btn.classList.toggle("btn-ghost", !next);
+    }
+    document.body.style.overflow = next ? "hidden" : "";
+    setTimeout(() => {
+      try {
+        window.__gteduMarkmap?.fit();
+      } catch (_) {}
+    }, 60);
+  }
+
   function renderCpaNotes() {
     const body = document.getElementById("cpa-tab-body");
     if (!body) return;
+    updateCpaGlobalFilterBar();
     const bundle = DATA.cpaNotes || { chapters: {} };
     const pbChapters = (DATA.cpaPlaybooks && DATA.cpaPlaybooks.chapters) || {};
     const st = STATE.cpa;
@@ -4710,7 +5902,7 @@
 
     const chOpts = (DATA.cpaTax && DATA.cpaTax.l2_units ? DATA.cpaTax.l2_units : [])
       .slice()
-      .sort((a, b) => compareNaturalId(a.id, b.id))
+      .sort((a, b) => parseChapterNum(a.id, a.name) - parseChapterNum(b.id, b.name) || compareNaturalId(a.id, b.id))
       .map((u) => {
         const pb = pbChapters[u.id];
         const playCnt = pb
@@ -4736,23 +5928,33 @@
     }
     const defaultMd = (baseEntry && baseEntry.content) || "# 暂无该章节笔记\n\n可在下方直接编辑并保存到本地浏览器。";
     const filename = (baseEntry && baseEntry.filename) || `CPA_${noteKey}.md`;
-    const activeMd = Object.prototype.hasOwnProperty.call(USER_DATA.cpaNotesCustom, noteKey)
-      ? USER_DATA.cpaNotesCustom[noteKey]
-      : defaultMd;
+    const hasCustom = Object.prototype.hasOwnProperty.call(USER_DATA.cpaNotesCustom, noteKey);
+    const activeMd = hasCustom ? USER_DATA.cpaNotesCustom[noteKey] : defaultMd;
+    const customDiffers = hasCustom && USER_DATA.cpaNotesCustom[noteKey] !== defaultMd;
+
+    const customBannerHtml = customDiffers
+      ? `<div class="note-update-banner">
+          <span>ℹ️ 当前显示的是你在本机自定义保存的版本；官方基准笔记可能已更新（含最新解题通法与核心思路）。</span>
+          <button type="button" class="btn btn-sm btn-ghost" id="cpa-note-reset-banner">↩️ 恢复基准版本</button>
+        </div>`
+      : "";
 
     const topVisualBlock =
       st.noteEdition === "coach"
-        ? `<div class="markmap-toolbar">
-            <span class="muted" style="font-size:12px;">思维导图视图（支持滚轮缩放 / 拖拽平移 / 点击节点展开）</span>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-card-toggle">${st.mmCardMode ? "🔀 分录：多行卡" : "🔀 分录：紧凑单行"}</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-expand-all">展开全部</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fold-2">折叠至2级</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fit">适应画布</button>
-              <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fullscreen">${st.mmFullscreen ? "✖ 退出全屏" : "⛶ 全屏"}</button>
+        ? `<div class="markmap-shell ${st.mmFullscreen ? "is-fullscreen" : ""}" id="cpa-markmap-shell">
+            <div class="markmap-toolbar">
+              <span class="muted" style="font-size:12px;">思维导图视图（支持滚轮缩放 / 拖拽平移 / 点击节点展开）</span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-card-toggle">${st.mmCardMode ? "🔀 分录：多行卡" : "🔀 分录：紧凑单行"}</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-expand-s2">🎯 展开②通法</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-expand-all">展开全部</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fold-2">折叠至2级</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fit">适应画布</button>
+                <button type="button" class="btn btn-sm ${st.mmFullscreen ? "btn-danger-solid" : "btn-ghost"}" id="cpa-mm-fullscreen">${st.mmFullscreen ? "✖ 退出全屏 (Esc)" : "⛶ 全屏"}</button>
+              </div>
             </div>
+            <div class="markmap-box" id="cpa-markmap-box"><svg id="cpa-markmap-svg"></svg></div>
           </div>
-          <div class="markmap-box ${st.mmFullscreen ? "is-fullscreen" : ""}" id="cpa-markmap-box"><svg id="cpa-markmap-svg"></svg></div>
           ${renderPlaybookStageCardsHtml(activeChPb)}`
         : activeChPb
           ? `${renderCloze2SectionHtml(activeChPb)}`
@@ -4791,6 +5993,7 @@
           </div>
         </div>
 
+        ${customBannerHtml}
         ${topVisualBlock}
 
         ${
@@ -4802,10 +6005,19 @@
     `;
 
     if (st.noteEdition === "coach") {
-      renderMarkmapIntoSvg("cpa-markmap-svg", transformMdForMarkmap(activeMd), st.noteScope === "fullbook" ? 2 : 3);
+      document.body.style.overflow = st.mmFullscreen ? "hidden" : "";
+      renderMarkmapIntoSvg(
+        "cpa-markmap-svg",
+        transformMdForMarkmap(activeMd),
+        st.noteScope === "fullbook" ? 2 : 3,
+        Boolean(activeChPb)
+      );
       document.getElementById("cpa-mm-card-toggle")?.addEventListener("click", () => {
         st.mmCardMode = !st.mmCardMode;
         renderCpaNotes();
+      });
+      document.getElementById("cpa-mm-expand-s2")?.addEventListener("click", () => {
+        if (window.__gteduMarkmap) expandMarkmapSection2(window.__gteduMarkmap);
       });
       document.getElementById("cpa-mm-expand-all")?.addEventListener("click", () => {
         if (window.__gteduMarkmap) setMarkmapFold(window.__gteduMarkmap, 0);
@@ -4817,49 +6029,68 @@
         window.__gteduMarkmap?.fit();
       });
       document.getElementById("cpa-mm-fullscreen")?.addEventListener("click", () => {
-        st.mmFullscreen = !st.mmFullscreen;
-        renderCpaNotes();
+        toggleMarkmapFullscreen();
       });
-    } else if (activeChPb) {
-      body.querySelectorAll("[data-cloze-tier]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          st.clozeTier = btn.getAttribute("data-cloze-tier");
-          renderCpaNotes();
+    } else {
+      if (st.mmFullscreen) {
+        st.mmFullscreen = false;
+        document.body.style.overflow = "";
+      }
+      if (activeChPb) {
+        body.querySelectorAll("[data-cloze-tier]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            st.clozeTier = btn.getAttribute("data-cloze-tier");
+            renderCpaNotes();
+          });
         });
-      });
-      body.querySelectorAll("[data-cloze-filter]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          st.clozeFilter = btn.getAttribute("data-cloze-filter");
-          renderCpaNotes();
+        body.querySelectorAll("[data-cloze-filter]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            st.clozeFilter = btn.getAttribute("data-cloze-filter");
+            renderCpaNotes();
+          });
         });
-      });
-      body.querySelectorAll("[data-cloze-reveal]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const pid = btn.getAttribute("data-cloze-reveal");
-          const ansEl = body.querySelector(`[data-cloze-answer="${CSS.escape(pid)}"]`);
-          if (ansEl) ansEl.classList.toggle("hidden");
+        body.querySelectorAll("[data-cloze-reveal]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pid = btn.getAttribute("data-cloze-reveal");
+            const ansEl = body.querySelector(`[data-cloze-answer="${CSS.escape(pid)}"]`);
+            if (ansEl) ansEl.classList.toggle("hidden");
+          });
         });
-      });
-      body.querySelectorAll("[data-cloze-rate]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const pid = btn.getAttribute("data-cloze-rate");
-          const ok = btn.getAttribute("data-rate-ok") === "1";
-          USER_DATA.cpaClozeSelf[pid] = {
-            ok,
-            tier: st.clozeTier || "standard",
-            updated_at: new Date().toISOString().slice(0, 19).replace("T", " "),
-          };
-          saveStorageMap(STORAGE_KEYS.cpaClozeSelf, USER_DATA.cpaClozeSelf);
-          syncUnifiedLocalData();
-          bumpUnsavedChanges();
-          renderCpaNotes();
-          showToast(ok ? "✅ 已标记为「会了」" : "❌ 已标记为「忘了」，可在错题筛选中重点回看", ok ? "success" : "warn");
+        body.querySelectorAll("[data-cloze-rate]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pid = btn.getAttribute("data-cloze-rate");
+            const ok = btn.getAttribute("data-rate-ok") === "1";
+            USER_DATA.cpaClozeSelf[pid] = {
+              ok,
+              tier: st.clozeTier || "standard",
+              updated_at: new Date().toISOString().slice(0, 19).replace("T", " "),
+            };
+            saveStorageMap(STORAGE_KEYS.cpaClozeSelf, USER_DATA.cpaClozeSelf);
+            syncUnifiedLocalData();
+            bumpUnsavedChanges();
+            renderCpaNotes();
+            showToast(ok ? "✅ 已标记为「会了」" : "❌ 已标记为「忘了」，可在错题筛选中重点回看", ok ? "success" : "warn");
+          });
         });
-      });
+      }
     }
 
+    const doResetNote = () => {
+      delete USER_DATA.cpaNotesCustom[noteKey];
+      saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
+      syncUnifiedLocalData();
+      bumpUnsavedChanges();
+      renderCpaNotes();
+      showToast("↩️ 已恢复为官方基准版本");
+    };
+
     document.getElementById("cpa-note-scope")?.addEventListener("change", (e) => {
-      st.noteScope = e.target.value;
+      const nextScope = e.target.value;
+      st.noteScope = nextScope;
+      if (/^CH\d+$/i.test(nextScope)) {
+        const u = ((DATA.cpaTax && DATA.cpaTax.l2_units) || []).find((x) => x.id === nextScope);
+        syncCpaKnowledge(u ? u.l1_id : "ALL", nextScope, "ALL", "notes");
+      }
       renderCpaNotes();
     });
     document.querySelectorAll("[data-note-ed]").forEach((btn) => {
@@ -4874,7 +6105,9 @@
       saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
       syncUnifiedLocalData();
       bumpUnsavedChanges();
-      if (st.noteEdition === "coach") renderMarkmapIntoSvg("cpa-markmap-svg", transformMdForMarkmap(val), st.noteScope === "fullbook" ? 2 : 3);
+      if (st.noteEdition === "coach") {
+        renderMarkmapIntoSvg("cpa-markmap-svg", transformMdForMarkmap(val), st.noteScope === "fullbook" ? 2 : 3, Boolean(activeChPb));
+      }
       showToast("💾 结构化笔记已保存到本地浏览器（可在右上角「个人数据」统一导出）");
     });
     document.getElementById("cpa-note-download")?.addEventListener("click", () => {
@@ -4887,14 +6120,8 @@
       a.click();
       URL.revokeObjectURL(url);
     });
-    document.getElementById("cpa-note-reset")?.addEventListener("click", () => {
-      delete USER_DATA.cpaNotesCustom[noteKey];
-      saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
-      syncUnifiedLocalData();
-      bumpUnsavedChanges();
-      renderCpaNotes();
-      showToast("↩️ 已恢复为官方基准版本");
-    });
+    document.getElementById("cpa-note-reset")?.addEventListener("click", doResetNote);
+    document.getElementById("cpa-note-reset-banner")?.addEventListener("click", doResetNote);
   }
 
   function computeCpaSgdDiagnostics() {
@@ -5057,11 +6284,8 @@
         STATE.cpa.tab = "prac";
         STATE.cpa.prac.gran = "sub";
         STATE.cpa.prac.mode = "stu";
-        STATE.cpa.prac.l1 = u ? u.l1_id : "ALL";
-        STATE.cpa.prac.l2 = chId;
-        STATE.cpa.prac.l3 = "ALL";
         STATE.cpa.prac.statusFilter = "all";
-        STATE.cpa.prac.page = 1;
+        syncCpaKnowledge(u ? u.l1_id : "ALL", chId, "ALL", "sgd");
         renderCpa();
       });
     });
@@ -5108,10 +6332,7 @@
         if (!chId) return;
         const u = (DATA.cpaTax && DATA.cpaTax.l2_units || []).find((x) => x.id === chId);
         STATE.cpa.tab = "prac";
-        STATE.cpa.prac.l1 = u ? u.l1_id : "ALL";
-        STATE.cpa.prac.l2 = chId;
-        STATE.cpa.prac.l3 = "ALL";
-        STATE.cpa.prac.page = 1;
+        syncCpaKnowledge(u ? u.l1_id : "ALL", chId, "ALL", "sgd");
         renderCpa();
       });
     }
@@ -5162,17 +6383,56 @@
     });
   }
 
-  function renderMarkmapIntoSvg(svgId, mdText, initialExpandLevel = 3) {
+  function _applySection2Unfold(root, s1FoldDepth = 2) {
+    if (!root) return;
+    function walk(node, depth, inSection2) {
+      if (!node) return;
+      const content = String(node.content || "");
+      const isS2 = inSection2 || (depth === 1 && /②|解题通法/.test(content));
+      node.payload = node.payload || {};
+      if (depth === 0) {
+        node.payload.fold = 0;
+      } else if (isS2) {
+        node.payload.fold = 0;
+      } else {
+        node.payload.fold = depth >= s1FoldDepth ? 1 : 0;
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) walk(ch, depth + 1, isS2);
+      }
+    }
+    walk(root, 0, false);
+  }
+
+  function expandMarkmapSection2(mm) {
+    if (!mm || !mm.state?.data) return;
+    _applySection2Unfold(mm.state.data, 2);
+    Promise.resolve(mm.renderData()).then(() => {
+      try {
+        mm.fit();
+      } catch (_) {}
+    });
+  }
+
+  function renderMarkmapIntoSvg(svgId, mdText, initialExpandLevel = 3, unfoldSection2 = false) {
     const svgEl = document.getElementById(svgId);
     if (!svgEl) return;
     try {
       if (window.markmap && window.markmap.Transformer && window.markmap.Markmap) {
         const transformer = new window.markmap.Transformer();
         const { root } = transformer.transform(mdText || "");
+        if (unfoldSection2) {
+          _applySection2Unfold(root, 2);
+        }
         svgEl.innerHTML = "";
         window.__gteduMarkmap = window.markmap.Markmap.create(
           svgEl,
-          { initialExpandLevel, autoFit: true, maxWidth: 440, spacingVertical: 10 },
+          {
+            initialExpandLevel: unfoldSection2 ? -1 : initialExpandLevel,
+            autoFit: true,
+            maxWidth: 460,
+            spacingVertical: 10,
+          },
           root
         );
         return;
@@ -5344,15 +6604,12 @@
     const p = STATE.cpa.prac;
     STATE.cpa.tab = "prac";
     p.gran = "sub";
-    p.l1 = targetQ.l1_id || "ALL";
-    p.l2 = targetQ.l2_id || "ALL";
-    p.l3 = targetQ.l3_id || "ALL";
     p.statusFilter = "all";
-    p.yrMin = Math.min(p.yrMin, targetQ.year);
-    p.yrMax = Math.max(p.yrMax, targetQ.year);
-    if (!p.qtypes.includes(targetQ.qtype)) {
-      p.qtypes = [...p.qtypes, targetQ.qtype];
-    }
+    syncCpaKnowledge(targetQ.l1_id || "ALL", targetQ.l2_id || "ALL", targetQ.l3_id || "ALL", "jump");
+    const nextYrMin = Math.min(p.yrMin, targetQ.year);
+    const nextYrMax = Math.max(p.yrMax, targetQ.year);
+    const nextQtypes = p.qtypes.includes(targetQ.qtype) ? p.qtypes : [...p.qtypes, targetQ.qtype];
+    syncCpaSharedFilters({ yrMin: nextYrMin, yrMax: nextYrMax, qtypes: nextQtypes });
 
     const qtSet = new Set(p.qtypes);
     const filtered = dfAll.filter((q) => {
@@ -5403,7 +6660,7 @@
     STATE.cpa._lastModal = { qids, title };
     const stuBtn = document.getElementById("qmodal-stu-toggle");
     if (stuBtn) {
-      stuBtn.textContent = STATE.cpa.qmodalStuMode ? "🧑‍🎓 自练遮答案：开" : "🧑‍🏫 全透视模式：开";
+      stuBtn.textContent = STATE.cpa.qmodalStuMode ? "🧑‍🎓 刷题模式" : "🧑‍🏫 教师模式";
     }
 
     const matched = idList.map((id) => qLookup[id]).filter(Boolean);
@@ -5437,13 +6694,28 @@
                 <div>${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span></div>
                 <button type="button" class="btn btn-sm btn-ghost" data-fullscreen-qid="${esc(q.question_id)}">⛶ 全屏定位至分层分类</button>
               </div>
-              <div class="readable-text">${esc(q.stem)}</div>
+              ${renderAnnotatableCpaStemHtml(q.question_id, q.stem, q.qtype)}
               ${bodyHtml}
               ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
             </div>`;
         })
         .join("");
       enhanceSearchableSelects(bodyEl);
+      const bindModalStatusBtns = () => {
+        bodyEl.querySelectorAll(".status-actions [data-set-status]").forEach((b) => {
+          if (b.dataset.modalBound === "1") return;
+          b.dataset.modalBound = "1";
+          b.addEventListener("click", () => {
+            const itemId = b.closest(".status-actions")?.getAttribute("data-item-id");
+            if (!itemId) return;
+            handleStatusClick(itemId, b.getAttribute("data-set-status"), PROGRESS.cpa, STORAGE_KEYS.cpa);
+            syncVisibleCardStatusDom(itemId, PROGRESS.cpa);
+            bindModalStatusBtns();
+            if (typeof ACTIVE_CPA_PRAC_REFRESH === "function") ACTIVE_CPA_PRAC_REFRESH();
+          });
+        });
+      };
+      bindModalStatusBtns();
     }
     modal.classList.remove("hidden");
   }
@@ -5462,10 +6734,12 @@
     const customNoteCount = Object.keys(USER_DATA.cpaNotesCustom || {}).length;
     const hintCount = Object.keys(USER_DATA.cpaHintLog || {}).length;
     const clozeCount = Object.keys(USER_DATA.cpaClozeSelf || {}).length;
+    const annotCount = Object.keys(USER_DATA.cpaAnnotations || {}).length;
 
     statsEl.innerHTML = `
       <div class="data-stat-box"><div class="data-stat-num">${doneCount}</div><div class="data-stat-label">已标记题目/例题</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${noteCount}</div><div class="data-stat-label">题目感悟笔记</div></div>
+      <div class="data-stat-box"><div class="data-stat-num">${annotCount}</div><div class="data-stat-label">机考题干标注</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${ovCount}</div><div class="data-stat-label">微调归属知识点</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${customNoteCount}</div><div class="data-stat-label">已编辑结构化笔记</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${hintCount} / ${clozeCount}</div><div class="data-stat-label">提示轨迹 / 挖空自测</div></div>
@@ -5500,6 +6774,40 @@
       if (!e.target.closest(".gtedu-combo")) {
         document.querySelectorAll(".gtedu-combo-pop").forEach((p) => p.classList.add("hidden"));
       }
+      const strikeBtn = e.target.closest("[data-toggle-strike]");
+      if (strikeBtn) {
+        const qid = strikeBtn.getAttribute("data-toggle-strike");
+        const opt = strikeBtn.getAttribute("data-opt");
+        if (qid && opt) toggleStruckOption(qid, opt);
+        hideCbtToolbar();
+        return;
+      }
+      const clearAnnotBtn = e.target.closest("[data-clear-annot]");
+      if (clearAnnotBtn) {
+        const qid = clearAnnotBtn.getAttribute("data-clear-annot");
+        if (qid) clearCpaAnnot(qid);
+        hideCbtToolbar();
+        return;
+      }
+      const markEl = e.target.closest("mark.cpa-cbt-mark");
+      if (markEl) {
+        const sel = window.getSelection ? window.getSelection() : null;
+        if (!sel || sel.isCollapsed) {
+          const box = markEl.closest(".cpa-annot-box");
+          const qid = box?.getAttribute("data-annot-qid");
+          const reg = qid ? ANNOT_TEXT_REGISTRY.get(qid) : null;
+          const ms = Number(markEl.getAttribute("data-mark-start"));
+          const me = Number(markEl.getAttribute("data-mark-end"));
+          if (qid && reg && Number.isFinite(ms) && Number.isFinite(me) && me > ms) {
+            removeHighlightRange(qid, ms, me, reg.text);
+            hideCbtToolbar();
+            return;
+          }
+        }
+      }
+      if (!e.target.closest("#cpa-cbt-toolbar") && !e.target.closest(".cpa-annot-box")) {
+        hideCbtToolbar();
+      }
       const img = e.target.closest("img.q-img");
       if (img && img.getAttribute("src")) {
         openLightbox(img.src, img.getAttribute("data-zoom-title") || "原题高清大图");
@@ -5522,6 +6830,10 @@
         STATE.subject = "cpa";
         STATE.cpa.tab = "notes";
         STATE.cpa.noteScope = chId;
+        if (/^CH\d+$/i.test(chId || "")) {
+          const u = ((DATA.cpaTax && DATA.cpaTax.l2_units) || []).find((x) => x.id === chId);
+          syncCpaKnowledge(u ? u.l1_id : "ALL", chId, "ALL", "notes");
+        }
         renderCpa();
         window.scrollTo({ top: 0, behavior: "smooth" });
         return;
@@ -5584,8 +6896,12 @@
         const qid = rawAnsBtn.getAttribute("data-toggle-raw-ans");
         const wrap = rawAnsBtn.closest(`[data-ans-wrap="${CSS.escape(qid)}"]`);
         if (wrap) {
-          wrap.querySelector(`[data-ans-card="${CSS.escape(qid)}"]`)?.classList.toggle("hidden");
-          wrap.querySelector(`[data-ans-raw="${CSS.escape(qid)}"]`)?.classList.toggle("hidden");
+          const cardEl = wrap.querySelector(`[data-ans-card="${CSS.escape(qid)}"]`);
+          const rawEl = wrap.querySelector(`[data-ans-raw="${CSS.escape(qid)}"]`);
+          cardEl?.classList.toggle("hidden");
+          rawEl?.classList.toggle("hidden");
+          const showingRaw = rawEl && !rawEl.classList.contains("hidden");
+          rawAnsBtn.textContent = showingRaw ? "🎴 切换分录卡片" : "📋 切换纯文本";
         }
         return;
       }
@@ -5799,10 +7115,25 @@
         else showToast("已是最后一页");
       });
     }
+    document.addEventListener("mouseup", (e) => {
+      if (e.target && e.target.closest && e.target.closest("#cpa-cbt-toolbar")) return;
+      setTimeout(maybeShowCbtToolbar, 10);
+    });
+    document.addEventListener("touchend", (e) => {
+      if (e.target && e.target.closest && e.target.closest("#cpa-cbt-toolbar")) return;
+      setTimeout(maybeShowCbtToolbar, 20);
+    });
+    window.addEventListener("scroll", hideCbtToolbar, true);
+
     document.addEventListener("keydown", (e) => {
       const lb = document.getElementById("lightbox");
       const lbOpen = lb && !lb.hidden;
       if (e.key === "Escape") {
+        hideCbtToolbar();
+        if (STATE.cpa.mmFullscreen) {
+          toggleMarkmapFullscreen(false);
+          return;
+        }
         if (lbOpen) {
           closeLightbox();
           return;
@@ -5846,6 +7177,7 @@
         cpa_notes_custom: USER_DATA.cpaNotesCustom,
         cpa_hint_log: USER_DATA.cpaHintLog,
         cpa_cloze_self: USER_DATA.cpaClozeSelf,
+        cpa_annotations: USER_DATA.cpaAnnotations,
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
       const url = URL.createObjectURL(blob);
@@ -5961,6 +7293,36 @@
                 : parsed.cpa_cloze_self;
               saveStorageMap(STORAGE_KEYS.cpaClozeSelf, USER_DATA.cpaClozeSelf);
             }
+            if (parsed.cpa_annotations && typeof parsed.cpa_annotations === "object") {
+              if (isMerge) {
+                for (const [k, v] of Object.entries(parsed.cpa_annotations)) {
+                  if (!v || typeof v !== "object") continue;
+                  const cur = getCpaAnnot(k);
+                  const incHl = Array.isArray(v.highlights) ? v.highlights : [];
+                  const incSt = Array.isArray(v.struckOptions)
+                    ? v.struckOptions
+                    : Array.isArray(v.struck_options)
+                      ? v.struck_options
+                      : [];
+                  const seenKeys = new Set();
+                  const mergedHl = [];
+                  for (const h of [...cur.highlights, ...incHl]) {
+                    const hk = typeof h === "string" ? `s:${h}` : `r:${h?.start}-${h?.end}`;
+                    if (!seenKeys.has(hk)) {
+                      seenKeys.add(hk);
+                      mergedHl.push(h);
+                    }
+                  }
+                  USER_DATA.cpaAnnotations[k] = {
+                    highlights: mergedHl,
+                    struckOptions: Array.from(new Set([...cur.struckOptions, ...incSt])).sort(),
+                  };
+                }
+              } else {
+                USER_DATA.cpaAnnotations = parsed.cpa_annotations;
+              }
+              saveStorageMap(STORAGE_KEYS.cpaAnnotations, USER_DATA.cpaAnnotations);
+            }
             syncUnifiedLocalData();
             openPersonalDataModal();
             switchSubject(STATE.subject);
@@ -5986,6 +7348,7 @@
       USER_DATA.cpaNotesCustom = {};
       USER_DATA.cpaHintLog = {};
       USER_DATA.cpaClozeSelf = {};
+      USER_DATA.cpaAnnotations = {};
       USER_DATA.backupMeta = { last_export_at: null, unsaved_changes: 0 };
       saveStorageMap(STORAGE_KEYS.gk, {});
       saveStorageMap(STORAGE_KEYS.cpa, {});
@@ -5996,6 +7359,7 @@
       saveStorageMap(STORAGE_KEYS.cpaNotesCustom, {});
       saveStorageMap(STORAGE_KEYS.cpaHintLog, {});
       saveStorageMap(STORAGE_KEYS.cpaClozeSelf, {});
+      saveStorageMap(STORAGE_KEYS.cpaAnnotations, {});
       saveStorageMap(STORAGE_KEYS.backupMeta, USER_DATA.backupMeta);
       updatePersonalDataBadge();
       syncUnifiedLocalData();

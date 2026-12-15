@@ -51,7 +51,7 @@
         <div class="modal-header">
           <div>
             <h2 id="personal-data-title">💾 个人数据中心（本地自享 · 浏览器持久化）</h2>
-            <p class="modal-sub">包含：做题进度、题目感悟笔记、个人微调归属分类、以及编辑后的结构化笔记。</p>
+            <p class="modal-sub">包含：做题进度、题目感悟笔记、机考题干标注、个人微调归属分类、以及编辑后的结构化笔记。</p>
           </div>
           <button type="button" class="modal-close" data-close-modal="personal-data-modal" aria-label="关闭">✕</button>
         </div>
@@ -90,6 +90,9 @@
         </div>
         <div class="modal-body guestbook-grid">
           <section class="guestbook-left">
+            <div id="gb-messages-list" class="gb-messages-list">
+              <p class="muted">正在加载留言板...</p>
+            </div>
             <div id="gb-auth-box" class="gb-auth-box"></div>
             <form id="gb-post-form" class="gb-post-form hidden">
               <div class="gb-form-row">
@@ -104,9 +107,6 @@
                 <button type="submit" class="btn btn-primary btn-sm" id="gb-submit-btn">发布留言</button>
               </div>
             </form>
-            <div id="gb-messages-list" class="gb-messages-list">
-              <p class="muted">正在加载留言板...</p>
-            </div>
           </section>
 
           <aside class="guestbook-right">
@@ -144,7 +144,7 @@
             <p class="modal-sub" id="qmodal-sub"></p>
           </div>
           <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;flex-wrap:wrap;">
-            <button type="button" class="btn btn-ghost btn-sm" id="qmodal-stu-toggle" title="切换自练遮答案 / 全透视">🧑‍🎓 自练遮答案：开</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="qmodal-stu-toggle" title="点击切换刷题模式 / 教师模式">🧑‍🎓 刷题模式</button>
             <button type="button" class="btn btn-primary btn-sm hidden" id="qmodal-fullscreen-btn">⛶ 全屏定位至分层分类</button>
             <button type="button" class="modal-close" data-close-modal="question-modal" aria-label="关闭">✕</button>
           </div>
