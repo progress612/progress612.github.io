@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>GT EDU · 应试看板 (Exam Dashboard)</title>
+    <title>GT EDU · 科学应试真题看板 v3.0 (Exam Dashboard)</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -17,7 +17,7 @@
         <div class="brand">
           <span class="brand-icon" aria-hidden="true">🎯</span>
           <div>
-            <h1>GT EDU · 应试看板</h1>
+            <h1>GT EDU · 科学应试真题看板 <span class="brand-version-badge">v3.0</span></h1>
             <p class="brand-couplet">Exam Dashboard ｜ 逢难不避躬身解，遇事求真着力行</p>
             <p class="brand-sub" id="subject-caption">正在初始化双科目结构化数据...</p>
           </div>
@@ -51,7 +51,7 @@
         <div class="modal-header">
           <div>
             <h2 id="personal-data-title">💾 个人数据中心（本地自享 · 浏览器持久化）</h2>
-            <p class="modal-sub">包含：做题进度、题目感悟笔记、机考题干标注、个人微调归属分类、以及编辑后的结构化笔记。</p>
+            <p class="modal-sub">包含：做题进度、题目感悟笔记、主观题机考标注、个人微调归属分类、自定义解题通法卡片、以及编辑后的结构化笔记。</p>
           </div>
           <button type="button" class="modal-close" data-close-modal="personal-data-modal" aria-label="关闭">✕</button>
         </div>
@@ -150,6 +150,20 @@
           </div>
         </div>
         <div class="modal-body" id="qmodal-body"></div>
+      </div>
+    </div>
+
+    <!-- 解题通法卡片可视化编辑弹窗 -->
+    <div id="playbook-card-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pb-modal-title">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <div>
+            <h2 id="pb-modal-title">✏️ 编辑实战套路卡片</h2>
+            <p class="modal-sub" id="pb-modal-sub">修改将实时保存到本机浏览器并同步更新卡片视图与挖空自测，可随时导出为标准 YAML。</p>
+          </div>
+          <button type="button" class="modal-close" data-close-modal="playbook-card-modal" aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body" id="pb-modal-body"></div>
       </div>
     </div>
 

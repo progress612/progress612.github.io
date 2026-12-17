@@ -8,6 +8,8 @@
         ? "https://pub-20723960b1b2450c8623c91922a0f622.r2.dev/"
         : "https://progress-website.pages.dev/r2/";
 
+  const DASHBOARD_VERSION = "3.0";
+
   const STORAGE_KEYS = {
     gk: "gtedu_gk_progress",
     cpa: "gtedu_cpa_progress",
@@ -15,12 +17,13 @@
     notes: "gtedu_question_notes_v1",
     kpOverrides: "gtedu_cpa_kp_overrides_v1",
     cpaNotesCustom: "gtedu_cpa_notes_custom_v1",
+    cpaPlaybooksCustom: "gtedu_cpa_playbooks_custom_v1",
     questionMeta: "gtedu_question_meta_v1",
     cpaHintLog: "gtedu_cpa_hint_log_v1",
     cpaClozeSelf: "gtedu_cpa_cloze_self_v1",
     cpaAnnotations: "gtedu_cpa_annotations_v1",
     backupMeta: "gtedu_backup_meta_v1",
-    unified: "gtedu_user_data_v2",
+    unified: "gtedu_user_data_v3",
   };
 
   const ERROR_LAYER_META = [
@@ -102,6 +105,7 @@
     questionNotes: loadStorageMap(STORAGE_KEYS.notes),
     cpaKpOverrides: loadStorageMap(STORAGE_KEYS.kpOverrides),
     cpaNotesCustom: loadStorageMap(STORAGE_KEYS.cpaNotesCustom),
+    cpaPlaybooksCustom: loadStorageMap(STORAGE_KEYS.cpaPlaybooksCustom),
     questionMeta: loadStorageMap(STORAGE_KEYS.questionMeta),
     cpaHintLog: loadStorageMap(STORAGE_KEYS.cpaHintLog),
     cpaClozeSelf: loadStorageMap(STORAGE_KEYS.cpaClozeSelf),
@@ -203,9 +207,16 @@
         l3: "ALL",
         sec: "ALL",
         kw: "",
+        mode: "stu",
+        sort: "教材顺序",
+        seed: 303,
         expandAll: false,
         statusFilter: "all",
         page: 1,
+        expCount: 15,
+        expTitle: "",
+        expRandom: false,
+        expMeta: true,
       },
       qmodalStuMode: true,
       mmCardMode: true,
@@ -485,286 +496,449 @@
   }
 
   // -------------------------------------------------------------------------
-  // CPA CBT-Style Text Highlight & Objective Option Strikethrough Engine
+  // Pixel-Faithful CICPA Annotator.js CBT Marking (Subjective 资料区 only)
   // -------------------------------------------------------------------------
 
-  function getCpaAnnot(qid) {
-    const rec = USER_DATA.cpaAnnotations && USER_DATA.cpaAnnotations[qid];
-    if (!rec || typeof rec !== "object") return { highlights: [], struckOptions: [] };
-    return {
-      highlights: Array.isArray(rec.highlights) ? rec.highlights : [],
-      struckOptions: Array.isArray(rec.struckOptions)
-        ? rec.struckOptions
-        : Array.isArray(rec.struck_options)
-          ? rec.struck_options
-          : [],
-    };
+  let _annotIdCounter = 1;
+  function _genMarkId() {
+    return `m_${Date.now().toString(36)}_${(_annotIdCounter++).toString(36)}`;
   }
 
-  function saveCpaAnnot(qid, rec) {
-    const hl = Array.isArray(rec.highlights) ? rec.highlights : [];
-    const st = Array.isArray(rec.struckOptions) ? rec.struckOptions : [];
-    if (!hl.length && !st.length) {
+  function splitSubjectiveMaterialAndReq(rawText) {
+    const text = String(rawText || "");
+    const m = text.match(/(?:^|\n)[ \t]*要求\s*[:：]/);
+    if (!m || typeof m.index !== "number") {
+      return { material: text, req: "" };
+    }
+    const cutIdx = m[0].startsWith("\n") ? m.index + 1 : m.index;
+    const material = text.slice(0, cutIdx).replace(/\n+$/, "");
+    const req = text.slice(cutIdx).trim();
+    return { material, req };
+  }
+
+  function normalizeCpaMarks(rawRec, fullText) {
+    const text = String(fullText || "");
+    const len = text.length;
+    if (!len || !rawRec || typeof rawRec !== "object") return [];
+    const source = Array.isArray(rawRec.marks)
+      ? rawRec.marks
+      : Array.isArray(rawRec.highlights)
+        ? rawRec.highlights
+        : [];
+    const out = [];
+    for (const item of source) {
+      if (typeof item === "string" && item.trim()) {
+        const needle = item.trim();
+        const idx = text.indexOf(needle);
+        if (idx !== -1) {
+          out.push({
+            id: _genMarkId(),
+            start: idx,
+            end: idx + needle.length,
+            text: needle,
+            note: "",
+          });
+        }
+      } else if (item && typeof item === "object") {
+        let s = Number(item.start);
+        let e = Number(item.end);
+        const rawTxt = typeof item.text === "string" ? item.text : "";
+        if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s || e > len) {
+          if (rawTxt) {
+            const idx = text.indexOf(rawTxt);
+            if (idx === -1) continue;
+            s = idx;
+            e = idx + rawTxt.length;
+          } else {
+            continue;
+          }
+        }
+        s = Math.max(0, Math.min(len, Math.floor(s)));
+        e = Math.max(0, Math.min(len, Math.floor(e)));
+        if (e > s) {
+          out.push({
+            id: String(item.id || _genMarkId()),
+            start: s,
+            end: e,
+            text: text.slice(s, e),
+            note: String(item.note || ""),
+          });
+        }
+      }
+    }
+    out.sort((a, b) => a.start - b.start || a.end - b.end);
+    // Deduplicate identical spans
+    const dedup = [];
+    for (const m of out) {
+      const prev = dedup[dedup.length - 1];
+      if (prev && prev.start === m.start && prev.end === m.end) {
+        if (!prev.note && m.note) prev.note = m.note;
+        continue;
+      }
+      dedup.push(m);
+    }
+    return dedup;
+  }
+
+  function getCpaMarks(qid, fullText) {
+    const rec = USER_DATA.cpaAnnotations && USER_DATA.cpaAnnotations[qid];
+    return normalizeCpaMarks(rec, fullText);
+  }
+
+  function saveCpaMarks(qid, marks) {
+    const clean = Array.isArray(marks)
+      ? marks
+          .filter((m) => m && Number.isFinite(m.start) && Number.isFinite(m.end) && m.end > m.start)
+          .map((m) => ({
+            id: String(m.id || _genMarkId()),
+            start: m.start,
+            end: m.end,
+            text: String(m.text || ""),
+            note: String(m.note || ""),
+          }))
+      : [];
+    if (!clean.length) {
       delete USER_DATA.cpaAnnotations[qid];
     } else {
-      USER_DATA.cpaAnnotations[qid] = { highlights: hl, struckOptions: st };
+      USER_DATA.cpaAnnotations[qid] = { marks: clean };
     }
     saveStorageMap(STORAGE_KEYS.cpaAnnotations, USER_DATA.cpaAnnotations);
     syncUnifiedLocalData();
     bumpUnsavedChanges();
   }
 
-  function normalizeHighlightRanges(rawHighlights, fullText) {
+  let _annotAdderEl = null;
+  let _annotEditorEl = null;
+  let _annotViewerEl = null;
+  let _annotPendingSel = null; // { qid, start, end, text, rect }
+  let _annotEditing = null; // { qid, markId, start, end, text, isNew }
+  let _annotViewing = null; // { qid, markId }
+  let _annotViewerHideTimer = null;
+
+  function renderMarkedTextHtml(fullText, marks, tempRange) {
     const text = String(fullText || "");
-    const len = text.length;
-    if (!len || !Array.isArray(rawHighlights) || !rawHighlights.length) return [];
-    const intervals = [];
-    for (const item of rawHighlights) {
-      if (typeof item === "string" && item.trim()) {
-        let idx = text.indexOf(item);
-        while (idx !== -1) {
-          intervals.push({ start: idx, end: idx + item.length });
-          idx = text.indexOf(item, idx + item.length);
-        }
-      } else if (item && typeof item === "object") {
-        let s = Number(item.start);
-        let e = Number(item.end);
-        if (!Number.isFinite(s) || !Number.isFinite(e)) continue;
-        s = Math.max(0, Math.min(len, Math.floor(s)));
-        e = Math.max(0, Math.min(len, Math.floor(e)));
-        if (e > s) intervals.push({ start: s, end: e });
-      }
+    if (!text) return "";
+    // Build non-overlapping segments from marks + optional tempRange
+    const cuts = new Set([0, text.length]);
+    for (const m of marks) {
+      cuts.add(Math.max(0, Math.min(text.length, m.start)));
+      cuts.add(Math.max(0, Math.min(text.length, m.end)));
     }
-    if (!intervals.length) return [];
-    intervals.sort((a, b) => a.start - b.start || a.end - b.end);
-    const merged = [intervals[0]];
-    for (let i = 1; i < intervals.length; i++) {
-      const prev = merged[merged.length - 1];
-      const cur = intervals[i];
-      if (cur.start <= prev.end) {
-        prev.end = Math.max(prev.end, cur.end);
-      } else {
-        merged.push(cur);
-      }
+    if (tempRange && tempRange.end > tempRange.start) {
+      cuts.add(Math.max(0, Math.min(text.length, tempRange.start)));
+      cuts.add(Math.max(0, Math.min(text.length, tempRange.end)));
     }
-    return merged.map((r) => ({ start: r.start, end: r.end, text: text.slice(r.start, r.end) }));
-  }
-
-  function addHighlightRange(qid, start, end, fullText) {
-    if (end <= start) return;
-    const cur = getCpaAnnot(qid);
-    const ranges = normalizeHighlightRanges([...cur.highlights, { start, end }], fullText);
-    saveCpaAnnot(qid, { highlights: ranges, struckOptions: cur.struckOptions });
-    refreshAnnotBoxesForQid(qid);
-  }
-
-  function removeHighlightRange(qid, start, end, fullText) {
-    if (end <= start) return;
-    const cur = getCpaAnnot(qid);
-    const existing = normalizeHighlightRanges(cur.highlights, fullText);
-    const next = [];
-    for (const r of existing) {
-      if (r.end <= start || r.start >= end) {
-        next.push(r);
-      } else {
-        if (r.start < start) next.push({ start: r.start, end: start });
-        if (r.end > end) next.push({ start: end, end: r.end });
-      }
-    }
-    const merged = normalizeHighlightRanges(next, fullText);
-    saveCpaAnnot(qid, { highlights: merged, struckOptions: cur.struckOptions });
-    refreshAnnotBoxesForQid(qid);
-  }
-
-  function toggleStruckOption(qid, optLetter) {
-    const cur = getCpaAnnot(qid);
-    const set = new Set(cur.struckOptions);
-    if (set.has(optLetter)) set.delete(optLetter);
-    else set.add(optLetter);
-    saveCpaAnnot(qid, { highlights: cur.highlights, struckOptions: Array.from(set).sort() });
-    refreshAnnotBoxesForQid(qid);
-  }
-
-  function clearCpaAnnot(qid) {
-    saveCpaAnnot(qid, { highlights: [], struckOptions: [] });
-    refreshAnnotBoxesForQid(qid);
-    showToast("🗑️ 已清空本题机考标注");
-  }
-
-  function renderHighlightedSliceHtml(sliceText, sliceStart, ranges) {
-    const sliceEnd = sliceStart + sliceText.length;
-    if (!ranges.length) return esc(sliceText);
+    const pts = Array.from(cuts).sort((a, b) => a - b);
     let out = "";
-    let cursor = sliceStart;
-    for (const r of ranges) {
-      if (r.end <= sliceStart) continue;
-      if (r.start >= sliceEnd) break;
-      const segStart = Math.max(sliceStart, r.start);
-      const segEnd = Math.min(sliceEnd, r.end);
-      if (segStart > cursor) {
-        out += esc(sliceText.slice(cursor - sliceStart, segStart - sliceStart));
+    for (let i = 0; i < pts.length - 1; i++) {
+      const s = pts[i];
+      const e = pts[i + 1];
+      if (e <= s) continue;
+      const slice = text.slice(s, e);
+      const isTemp = Boolean(tempRange && tempRange.start <= s && tempRange.end >= e);
+      if (isTemp) {
+        out += `<span class="cpa-annot-temp">${esc(slice)}</span>`;
+        continue;
       }
-      out += `<mark class="cpa-cbt-mark" data-mark-start="${r.start}" data-mark-end="${r.end}" title="点击取消此高亮">${esc(sliceText.slice(segStart - sliceStart, segEnd - sliceStart))}</mark>`;
-      cursor = segEnd;
-    }
-    if (cursor < sliceEnd) {
-      out += esc(sliceText.slice(cursor - sliceStart));
+      const activeMark = marks.find((m) => m.start <= s && m.end >= e);
+      if (activeMark) {
+        out += `<mark class="cpa-annot-hl" data-mark-id="${esc(activeMark.id)}">${esc(slice)}</mark>`;
+      } else {
+        out += esc(slice);
+      }
     }
     return out;
   }
 
-  function buildAnnotatableInnerHtml(qid, rawText, qtype) {
-    const text = String(rawText || "");
-    const annot = getCpaAnnot(qid);
-    const ranges = normalizeHighlightRanges(annot.highlights, text);
-    const struckSet = new Set(annot.struckOptions);
-    const isObj = qtype === "单选" || qtype === "多选";
-
-    let bodyHtml = "";
-    if (isObj) {
-      const lines = text.split("\n");
-      const stemSegs = [];
-      const optSegs = [];
-      let offset = 0;
-      let seenOpt = false;
-      for (let i = 0; i < lines.length; i++) {
-        const ln = lines[i];
-        const m = ln.match(/^\s*([A-F])\s*[.．、）)]/);
-        if (m) {
-          seenOpt = true;
-          // Detect multiple inline options on the same line (e.g. "A.xxx  B.yyy  C.zzz  D.www")
-          const inlineRe = /(?:^|[\s\u3000]+)([A-F]\s*[.．、）)])/g;
-          const splits = [];
-          let im;
-          while ((im = inlineRe.exec(ln)) !== null) {
-            const optToken = im[1];
-            const letter = optToken[0];
-            const optStart = im.index + (im[0].length - optToken.length);
-            if (!splits.length || letter.charCodeAt(0) > splits[splits.length - 1].letter.charCodeAt(0)) {
-              splits.push({ letter, optStart });
-            }
-          }
-          if (splits.length > 1) {
-            for (let k = 0; k < splits.length; k++) {
-              const sIdx = splits[k].optStart;
-              const eIdx = k + 1 < splits.length ? splits[k + 1].optStart : ln.length;
-              const rawSeg = ln.slice(sIdx, eIdx).replace(/[\s\u3000]+$/, "");
-              optSegs.push({ letter: splits[k].letter, text: rawSeg, start: offset + sIdx });
-            }
-          } else {
-            const leadWs = ln.length - ln.trimStart().length;
-            optSegs.push({ letter: m[1], text: ln.slice(leadWs), start: offset + leadWs });
-          }
-        } else if (seenOpt && optSegs.length && ln.trim()) {
-          // Multi-line continuation of previous option
-          optSegs[optSegs.length - 1].text += "\n" + ln;
-        } else if (!seenOpt) {
-          stemSegs.push({ text: ln, start: offset });
-        } else {
-          optSegs.push({ letter: "", text: ln, start: offset });
-        }
-        offset += ln.length + 1;
-      }
-
-      if (optSegs.some((o) => o.letter)) {
-        const stemText = stemSegs.map((s) => s.text).join("\n");
-        const stemStart = stemSegs.length ? stemSegs[0].start : 0;
-        const stemHtml = stemText
-          ? `<div class="cpa-stem-text" data-annot-slice-start="${stemStart}">${renderHighlightedSliceHtml(stemText, stemStart, ranges)}</div>`
-          : "";
-        const optsHtml = optSegs
-          .map((o) => {
-            if (!o.letter) {
-              return `<div class="cpa-stem-text" data-annot-slice-start="${o.start}">${renderHighlightedSliceHtml(o.text, o.start, ranges)}</div>`;
-            }
-            const isStruck = struckSet.has(o.letter);
-            return `
-              <div class="cpa-opt-row ${isStruck ? "cpa-opt-struck" : ""}" data-opt-letter="${esc(o.letter)}">
-                <button type="button" class="cpa-opt-strike-btn" data-toggle-strike="${esc(qid)}" data-opt="${esc(o.letter)}" title="${isStruck ? "点击恢复此选项" : "点击划除排除此选项"}">${isStruck ? "↩" : "✕"}</button>
-                <span class="cpa-opt-text" data-annot-slice-start="${o.start}">${renderHighlightedSliceHtml(o.text, o.start, ranges)}</span>
-              </div>`;
-          })
-          .join("");
-        bodyHtml = `${stemHtml}<div class="cpa-opt-list">${optsHtml}</div>`;
-      } else {
-        bodyHtml = `<div class="cpa-stem-text" data-annot-slice-start="0">${renderHighlightedSliceHtml(text, 0, ranges)}</div>`;
-      }
-    } else {
-      bodyHtml = `<div class="cpa-stem-text" data-annot-slice-start="0">${renderHighlightedSliceHtml(text, 0, ranges)}</div>`;
-    }
-
-    const hasAny = ranges.length > 0 || struckSet.size > 0;
-    const statParts = [];
-    if (ranges.length) statParts.push(`🟡 高亮 ${ranges.length} 处`);
-    if (struckSet.size) statParts.push(`✕ 已排除 ${Array.from(struckSet).sort().join("/")}`);
-    const headHtml = hasAny
-      ? `<div class="cpa-annot-head">
-          <span>✍️ 机考标注：${esc(statParts.join(" · "))}（划选文字可高亮，点击黄条取消）</span>
-          <div class="cpa-annot-head-actions">
-            <button type="button" class="cpa-annot-clear-btn" data-clear-annot="${esc(qid)}">🗑️ 清空标注</button>
-          </div>
-        </div>`
-      : "";
-
-    return `${headHtml}${bodyHtml}`;
+  function buildAnnotatableInnerHtml(qid, materialText) {
+    const marks = getCpaMarks(qid, materialText);
+    const tempRange =
+      _annotEditing && _annotEditing.qid === qid && _annotEditing.isNew
+        ? { start: _annotEditing.start, end: _annotEditing.end }
+        : null;
+    return `<div class="cpa-stem-text" data-annot-slice-start="0">${renderMarkedTextHtml(materialText, marks, tempRange)}</div>`;
   }
 
   function renderAnnotatableCpaStemHtml(qid, rawText, qtype = "") {
     const text = String(rawText || "");
-    if (!qid) return `<div class="readable-text">${esc(text)}</div>`;
-    ANNOT_TEXT_REGISTRY.set(qid, { text, qtype });
-    return `<div class="cpa-annot-box" data-annot-qid="${esc(qid)}" data-annot-qtype="${esc(qtype)}">${buildAnnotatableInnerHtml(qid, text, qtype)}</div>`;
+    const isObj = qtype === "单选" || qtype === "多选";
+    if (!qid || isObj) {
+      return `<div class="readable-text">${esc(text)}</div>`;
+    }
+    const { material, req } = splitSubjectiveMaterialAndReq(text);
+    const matText = material || text;
+    ANNOT_TEXT_REGISTRY.set(qid, { text: matText, qtype });
+    const reqHtml = req
+      ? `<div class="cpa-req-box"><div class="readable-text">${esc(req)}</div></div>`
+      : "";
+    return `<div class="cpa-annot-box" data-annot-qid="${esc(qid)}" data-annot-qtype="${esc(qtype)}">${buildAnnotatableInnerHtml(qid, matText)}</div>${reqHtml}`;
   }
 
   function refreshAnnotBoxesForQid(qid) {
     const reg = ANNOT_TEXT_REGISTRY.get(qid);
     if (!reg) return;
     document.querySelectorAll(`.cpa-annot-box[data-annot-qid="${CSS.escape(qid)}"]`).forEach((box) => {
-      const qt = box.getAttribute("data-annot-qtype") || reg.qtype || "";
-      box.innerHTML = buildAnnotatableInnerHtml(qid, reg.text, qt);
+      box.innerHTML = buildAnnotatableInnerHtml(qid, reg.text);
     });
   }
 
-  let _cbtToolbarEl = null;
-  let _cbtPendingSel = null;
-
-  function hideCbtToolbar() {
-    if (_cbtToolbarEl) _cbtToolbarEl.classList.add("hidden");
-    _cbtPendingSel = null;
+  function hideAnnotAdder() {
+    if (_annotAdderEl) _annotAdderEl.classList.add("hidden");
+    _annotPendingSel = null;
   }
 
-  function ensureCbtToolbar() {
-    if (_cbtToolbarEl) return _cbtToolbarEl;
-    const el = document.createElement("div");
-    el.id = "cpa-cbt-toolbar";
-    el.className = "cpa-cbt-toolbar hidden";
-    el.innerHTML = `
-      <button type="button" data-cbt-act="highlight">🟡 标记高亮</button>
-      <button type="button" data-cbt-act="unhighlight">🧹 取消高亮</button>
-    `;
-    el.addEventListener("mousedown", (ev) => {
+  function hideAnnotViewer() {
+    if (_annotViewerHideTimer) {
+      clearTimeout(_annotViewerHideTimer);
+      _annotViewerHideTimer = null;
+    }
+    if (_annotViewerEl) _annotViewerEl.classList.add("hidden");
+    _annotViewing = null;
+  }
+
+  function hideAnnotEditor() {
+    const prevQid = _annotEditing ? _annotEditing.qid : null;
+    const wasNew = _annotEditing ? _annotEditing.isNew : false;
+    _annotEditing = null;
+    if (_annotEditorEl) _annotEditorEl.classList.add("hidden");
+    if (prevQid && wasNew) refreshAnnotBoxesForQid(prevQid);
+  }
+
+  function hideCbtToolbar() {
+    hideAnnotAdder();
+    hideAnnotViewer();
+    hideAnnotEditor();
+  }
+
+  function _positionPopover(el, rect, preferBelow = true) {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const w = el.offsetWidth || 300;
+    const h = el.offsetHeight || 120;
+    let left = rect.left + rect.width / 2 - w / 2;
+    left = Math.max(12, Math.min(vw - w - 12, left));
+    let top = preferBelow ? rect.bottom + 8 : rect.top - h - 8;
+    if (preferBelow && top + h > vh - 12) {
+      top = Math.max(12, rect.top - h - 8);
+    } else if (!preferBelow && top < 12) {
+      top = Math.min(vh - h - 12, rect.bottom + 8);
+    }
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }
+
+  function ensureAnnotAdder() {
+    if (_annotAdderEl) return _annotAdderEl;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "cpa-annot-adder";
+    btn.className = "cpa-annot-adder hidden";
+    btn.textContent = "标注";
+    btn.addEventListener("mousedown", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
     });
-    el.addEventListener("click", (ev) => {
+    btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const btn = ev.target.closest("[data-cbt-act]");
-      if (!btn || !_cbtPendingSel) return;
-      const { qid, start, end, text } = _cbtPendingSel;
-      const act = btn.getAttribute("data-cbt-act");
-      if (act === "highlight") {
-        addHighlightRange(qid, start, end, text);
-      } else if (act === "unhighlight") {
-        removeHighlightRange(qid, start, end, text);
-      }
+      if (!_annotPendingSel) return;
+      const selSnap = _annotPendingSel;
+      hideAnnotAdder();
+      hideAnnotViewer();
       try {
         window.getSelection()?.removeAllRanges();
       } catch (_) {}
-      hideCbtToolbar();
+      openAnnotEditor({
+        qid: selSnap.qid,
+        markId: null,
+        start: selSnap.start,
+        end: selSnap.end,
+        text: selSnap.text,
+        note: "",
+        rect: selSnap.rect,
+        isNew: true,
+      });
+    });
+    document.body.appendChild(btn);
+    _annotAdderEl = btn;
+    return btn;
+  }
+
+  function ensureAnnotEditor() {
+    if (_annotEditorEl) return _annotEditorEl;
+    const el = document.createElement("div");
+    el.id = "cpa-annot-editor";
+    el.className = "cpa-annot-editor hidden";
+    el.innerHTML = `
+      <div class="cpa-annot-editor-head">
+        <button type="button" class="cpa-annot-btn-cancel" data-annot-act="cancel">取消</button>
+        <button type="button" class="cpa-annot-btn-save" data-annot-act="save">保存</button>
+      </div>
+      <textarea class="cpa-annot-textarea" placeholder="标注…"></textarea>
+    `;
+    const saveCurrent = () => {
+      if (!_annotEditing) return;
+      const ed = _annotEditing;
+      const reg = ANNOT_TEXT_REGISTRY.get(ed.qid);
+      if (!reg) {
+        hideAnnotEditor();
+        return;
+      }
+      const ta = el.querySelector(".cpa-annot-textarea");
+      const note = String(ta ? ta.value : "").trim();
+      const marks = getCpaMarks(ed.qid, reg.text);
+      if (ed.isNew) {
+        marks.push({
+          id: _genMarkId(),
+          start: ed.start,
+          end: ed.end,
+          text: reg.text.slice(ed.start, ed.end),
+          note,
+        });
+      } else {
+        const target = marks.find((m) => m.id === ed.markId);
+        if (target) target.note = note;
+      }
+      _annotEditing = null;
+      el.classList.add("hidden");
+      saveCpaMarks(ed.qid, marks);
+      refreshAnnotBoxesForQid(ed.qid);
+    };
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const btn = ev.target.closest("[data-annot-act]");
+      if (!btn) return;
+      const act = btn.getAttribute("data-annot-act");
+      if (act === "cancel") hideAnnotEditor();
+      else if (act === "save") saveCurrent();
+    });
+    el.querySelector(".cpa-annot-textarea")?.addEventListener("keydown", (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+        ev.preventDefault();
+        saveCurrent();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        hideAnnotEditor();
+      }
     });
     document.body.appendChild(el);
-    _cbtToolbarEl = el;
+    _annotEditorEl = el;
     return el;
+  }
+
+  function openAnnotEditor({ qid, markId, start, end, text, note, rect, isNew }) {
+    if (_annotEditing && _annotEditing.isNew && _annotEditing.qid !== qid) {
+      const oldQid = _annotEditing.qid;
+      _annotEditing = null;
+      refreshAnnotBoxesForQid(oldQid);
+    }
+    _annotEditing = { qid, markId, start, end, text, isNew: Boolean(isNew) };
+    if (isNew) {
+      refreshAnnotBoxesForQid(qid);
+    }
+    const edEl = ensureAnnotEditor();
+    const ta = edEl.querySelector(".cpa-annot-textarea");
+    if (ta) ta.value = note || "";
+    edEl.classList.remove("hidden");
+    let anchorRect = rect;
+    if (isNew) {
+      const tempSpan = document.querySelector(
+        `.cpa-annot-box[data-annot-qid="${CSS.escape(qid)}"] .cpa-annot-temp`
+      );
+      if (tempSpan) anchorRect = tempSpan.getBoundingClientRect();
+    }
+    _positionPopover(edEl, anchorRect || { left: window.innerWidth / 2, top: 120, bottom: 140, width: 0 }, true);
+    if (ta) {
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }
+  }
+
+  function ensureAnnotViewer() {
+    if (_annotViewerEl) return _annotViewerEl;
+    const el = document.createElement("div");
+    el.id = "cpa-annot-viewer";
+    el.className = "cpa-annot-viewer hidden";
+    el.innerHTML = `
+      <div class="cpa-annot-viewer-head">
+        <button type="button" class="cpa-annot-icon-btn" data-viewer-act="edit" title="编辑标注">✎</button>
+        <button type="button" class="cpa-annot-icon-btn is-delete" data-viewer-act="delete" title="删除标注">×</button>
+      </div>
+      <div class="cpa-annot-viewer-body"></div>
+    `;
+    el.addEventListener("mouseenter", () => {
+      if (_annotViewerHideTimer) {
+        clearTimeout(_annotViewerHideTimer);
+        _annotViewerHideTimer = null;
+      }
+    });
+    el.addEventListener("mouseleave", () => {
+      _annotViewerHideTimer = setTimeout(hideAnnotViewer, 180);
+    });
+    el.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const btn = ev.target.closest("[data-viewer-act]");
+      if (!btn || !_annotViewing) return;
+      const { qid, markId } = _annotViewing;
+      const reg = ANNOT_TEXT_REGISTRY.get(qid);
+      if (!reg) {
+        hideAnnotViewer();
+        return;
+      }
+      const marks = getCpaMarks(qid, reg.text);
+      const target = marks.find((m) => m.id === markId);
+      const act = btn.getAttribute("data-viewer-act");
+      if (act === "delete") {
+        hideAnnotViewer();
+        const next = marks.filter((m) => m.id !== markId);
+        saveCpaMarks(qid, next);
+        refreshAnnotBoxesForQid(qid);
+      } else if (act === "edit" && target) {
+        const markNode = document.querySelector(
+          `.cpa-annot-box[data-annot-qid="${CSS.escape(qid)}"] mark.cpa-annot-hl[data-mark-id="${CSS.escape(markId)}"]`
+        );
+        const anchorRect = markNode ? markNode.getBoundingClientRect() : el.getBoundingClientRect();
+        hideAnnotViewer();
+        openAnnotEditor({
+          qid,
+          markId: target.id,
+          start: target.start,
+          end: target.end,
+          text: target.text,
+          note: target.note || "",
+          rect: anchorRect,
+          isNew: false,
+        });
+      }
+    });
+    document.body.appendChild(el);
+    _annotViewerEl = el;
+    return el;
+  }
+
+  function showAnnotViewerForMark(markEl) {
+    if (!markEl || _annotEditing) return;
+    const box = markEl.closest(".cpa-annot-box");
+    const qid = box?.getAttribute("data-annot-qid");
+    const markId = markEl.getAttribute("data-mark-id");
+    const reg = qid ? ANNOT_TEXT_REGISTRY.get(qid) : null;
+    if (!qid || !markId || !reg) return;
+    const marks = getCpaMarks(qid, reg.text);
+    const target = marks.find((m) => m.id === markId);
+    if (!target) return;
+    if (_annotViewerHideTimer) {
+      clearTimeout(_annotViewerHideTimer);
+      _annotViewerHideTimer = null;
+    }
+    _annotViewing = { qid, markId };
+    const vEl = ensureAnnotViewer();
+    const bodyEl = vEl.querySelector(".cpa-annot-viewer-body");
+    if (bodyEl) {
+      bodyEl.innerHTML = target.note
+        ? esc(target.note)
+        : `<span class="cpa-annot-viewer-empty">（已高亮，无备注）</span>`;
+    }
+    vEl.classList.remove("hidden");
+    _positionPopover(vEl, markEl.getBoundingClientRect(), true);
   }
 
   function _resolvePointOffsetInBox(box, node, nodeOffset) {
@@ -795,56 +969,57 @@
   }
 
   function maybeShowCbtToolbar() {
+    if (_annotEditing) return;
     const sel = window.getSelection ? window.getSelection() : null;
     if (!sel || sel.isCollapsed || !sel.rangeCount) {
-      hideCbtToolbar();
+      hideAnnotAdder();
       return;
     }
     const range = sel.getRangeAt(0);
     if (!String(sel.toString() || "").trim()) {
-      hideCbtToolbar();
+      hideAnnotAdder();
       return;
     }
     const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
     const endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
     const box = startEl?.closest(".cpa-annot-box");
     if (!box || !endEl || endEl.closest(".cpa-annot-box") !== box) {
-      hideCbtToolbar();
+      hideAnnotAdder();
       return;
     }
     const qid = box.getAttribute("data-annot-qid");
     const reg = qid ? ANNOT_TEXT_REGISTRY.get(qid) : null;
     if (!qid || !reg) {
-      hideCbtToolbar();
+      hideAnnotAdder();
       return;
     }
     const sOff = _resolvePointOffsetInBox(box, range.startContainer, range.startOffset);
     const eOff = _resolvePointOffsetInBox(box, range.endContainer, range.endOffset);
     if (sOff === null || eOff === null || eOff <= sOff) {
-      hideCbtToolbar();
+      hideAnnotAdder();
       return;
     }
     const rect = range.getBoundingClientRect();
     if (!rect || (rect.width === 0 && rect.height === 0)) {
-      hideCbtToolbar();
+      hideAnnotAdder();
       return;
     }
-    _cbtPendingSel = { qid, start: sOff, end: eOff, text: reg.text };
-    const tb = ensureCbtToolbar();
-    const x = Math.max(96, Math.min(window.innerWidth - 96, rect.left + rect.width / 2));
-    const y = Math.max(46, rect.top - 8);
-    tb.style.left = `${x}px`;
-    tb.style.top = `${y}px`;
-    tb.classList.remove("hidden");
+    _annotPendingSel = { qid, start: sOff, end: eOff, text: reg.text, rect };
+    const adder = ensureAnnotAdder();
+    const x = Math.max(48, Math.min(window.innerWidth - 48, rect.left + rect.width / 2));
+    const y = Math.max(42, rect.top - 8);
+    adder.style.left = `${x}px`;
+    adder.style.top = `${y}px`;
+    adder.classList.remove("hidden");
   }
 
   // -------------------------------------------------------------------------
   // CPA Journal Entry Engine (T-style Cards for Markmap, Notes, Answers)
   // -------------------------------------------------------------------------
 
-  const _SIDE_RE = /^(差额借或贷|差额计入|差额|借或贷|借|贷)(?:\s*[:：]\s*|\s*)/;
-  const _SIDE_HEAD_RE = /^(?:差额借或贷|差额|借或贷|借|贷)\s*[:：]|^差额计入/;
-  const _ANY_SIDE_SPLIT_RE = /(?<!或)(?=(?:差额借或贷|借或贷|借|贷)\s*[:：]|差额\s*[:：]|差额计入)/g;
+  const _SIDE_RE = /^(差额借或贷|差额计入|差额|借或贷|贷或借|借|贷)(?:\s*[:：]\s*|\s*)/;
+  const _SIDE_HEAD_RE = /^(?:差额借或贷|差额|借或贷|贷或借|借|贷)\s*[:：]|^差额计入/;
+  const _ANY_SIDE_SPLIT_RE = /(?<!或)(?=(?:差额借或贷|借或贷|贷或借|借|贷)\s*[:：]|差额\s*[:：]|差额计入)/g;
 
   function _stripBalancedOuterParens(str) {
     let s = String(str || "").trim();
@@ -1053,14 +1228,14 @@
 
     if (lines.length < 2) return null;
     const sides = new Set(lines.map((l) => l.side));
-    const hasDr = sides.has("借") || sides.has("借或贷") || sides.has("差额借或贷");
-    const hasCr = sides.has("贷") || sides.has("借或贷") || sides.has("差额") || sides.has("差额借或贷");
+    const hasDr = sides.has("借") || sides.has("借或贷") || sides.has("贷或借") || sides.has("差额借或贷");
+    const hasCr = sides.has("贷") || sides.has("贷或借") || sides.has("借或贷") || sides.has("差额") || sides.has("差额借或贷");
     if (!hasDr || !hasCr) return null;
     return lines;
   }
 
   function _isCreditSide(side) {
-    return side === "贷" || side === "差额" || side === "差额借或贷";
+    return side === "贷" || side === "贷或借" || side === "差额" || side === "差额借或贷";
   }
 
   function entryLinesToCardHtml(lines, compactForMarkmap) {
@@ -1148,7 +1323,7 @@
     for (const ln of lines) {
       const t = ln.trim();
       if (_SIDE_HEAD_RE.test(t)) {
-        if (/^(?:借|借或贷)\s*[:：]/.test(t) && entryBuf.some((x) => /^(?:贷|差额)/.test(x.trim()))) {
+        if (/^(?:借|借或贷)\s*[:：]/.test(t) && entryBuf.some((x) => /^(?:贷|贷或借|差额)/.test(x.trim()))) {
           flushEntries();
         }
         flushProse();
@@ -1185,9 +1360,23 @@
     return { id, title, trigger, steps, entries, pitfalls, freqTag, qids, guideQuestions, raw: pl };
   }
 
+  function getEffectiveChapterPlaybook(chId) {
+    if (!chId) return null;
+    if (USER_DATA.cpaPlaybooksCustom && USER_DATA.cpaPlaybooksCustom[chId]) {
+      return USER_DATA.cpaPlaybooksCustom[chId];
+    }
+    return (DATA.cpaPlaybooks && DATA.cpaPlaybooks.chapters && DATA.cpaPlaybooks.chapters[chId]) || null;
+  }
+
+  function getEffectivePlaybooksMap() {
+    const base = (DATA.cpaPlaybooks && DATA.cpaPlaybooks.chapters) || {};
+    const custom = USER_DATA.cpaPlaybooksCustom || {};
+    return { ...base, ...custom };
+  }
+
   function resolvePlaysForQuestion(qid) {
     const pbData = DATA.cpaPlaybooks || {};
-    const chapters = pbData.chapters || {};
+    const chapters = getEffectivePlaybooksMap();
     const results = [];
     const seenIds = new Set();
 
@@ -2458,50 +2647,7 @@
   }
 
   function updateGkGlobalFilterBar() {
-    const slot = document.getElementById("gk-global-filter-bar");
-    if (!slot || !DATA.gkTax || !DATA.gkData) return;
-    const d = STATE.gk.dash;
-    const p = STATE.gk.prac;
-    const tmaps = buildGkTaxonomyMaps(d.u07InL13);
-    const pills = [];
-
-    if (d.dL1 && tmaps.l1[d.dL1]) pills.push(`主线：${tmaps.l1[d.dL1].name}`);
-    if (d.dL2 && tmaps.l2[d.dL2]) pills.push(`单元：${d.dL2} ${tmaps.l2[d.dL2].name}`);
-    if (d.dL3 && tmaps.l3[d.dL3]) pills.push(`细目：${tmaps.l3[d.dL3].name}`);
-    if (d.yrMin !== 2017 || d.yrMax !== 2026) pills.push(`年份：${d.yrMin}–${d.yrMax}`);
-    if (d.tracks.length !== 3) pills.push(`文理：${d.tracks.length ? d.tracks.join("/") : "无"}`);
-    const defSeries = getGkDefaultSeriesForPreset("默认：全国卷（一二文理）");
-    const sameAsDef =
-      d.series.length === defSeries.length && defSeries.every((s) => d.series.includes(s));
-    if (!sameAsDef) {
-      const sTxt = d.series.length <= 3 ? d.series.join("/") || "无" : `${d.series.length} 种卷`;
-      pills.push(`卷种：${sTxt}`);
-    }
-    if (d.preset === "按省份匹配近十年所用卷") pills.push(`省份：${d.province}`);
-    if (p.provs.length) pills.push(`适用省：${p.provs.join("/")}`);
-    if (d.onlyCurrent) pills.push("仅现行新课标");
-
-    if (!pills.length) {
-      slot.innerHTML = "";
-      slot.classList.add("hidden");
-      return;
-    }
-    slot.classList.remove("hidden");
-    slot.innerHTML = `
-      <div class="global-filter-bar">
-        <div class="global-filter-pills">
-          <span class="gfb-label">🔗 跨模块同步筛选：</span>
-          ${pills.map((txt) => `<span class="gfb-pill">${esc(txt)}</span>`).join("")}
-        </div>
-        <button type="button" class="btn btn-sm btn-ghost" id="gk-global-reset-btn">↺ 重置全部筛选</button>
-      </div>
-    `;
-    document.getElementById("gk-global-reset-btn")?.addEventListener("click", () => {
-      resetGkGlobalFilters();
-      renderGaokao();
-      resizeAllCharts();
-      showToast("↺ 已重置全部高考数学筛选条件");
-    });
+    // v3.0: top cross-module sync filter bar removed; underlying cross-module state sync remains intact.
   }
 
   function renderGaokao() {
@@ -2520,7 +2666,6 @@
         <button type="button" class="subtab-btn ${st.tab === "dash" ? "active" : ""}" data-gk-tab="dash">📊 题型占比与点击下钻看板</button>
         <button type="button" class="subtab-btn ${st.tab === "prac" ? "active" : ""}" data-gk-tab="prac">🏋️ 分层分类全国真题集中练习</button>
       </div>
-      <div id="gk-global-filter-bar" class="hidden"></div>
       <div id="gk-tab-body"></div>
     `;
     root.innerHTML = tabsHtml;
@@ -3327,6 +3472,7 @@
           <div class="switch-row">
             <label class="check-label"><input type="checkbox" id="gk-p-cross" ${p.includeCross ? "checked" : ""} /> 纳入跨模块交汇题</label>
             <label class="check-label"><input type="checkbox" id="gk-p-onlyan" ${p.onlyAn ? "checked" : ""} /> 📖 仅看已关联官方考试分析/答案的真题（2017–2019、2023–2026 全国卷）</label>
+            <button type="button" class="btn btn-sm btn-ghost" id="gk-p-reset-filters" style="margin-left:auto;">↺ 重置筛选</button>
           </div>
         </div>
       </details>
@@ -3431,6 +3577,12 @@
   function bindGkPracEvents(allSeries, sortedAll, filtered, pTotal, defaultExpTitle) {
     const p = STATE.gk.prac;
     const rerender = () => renderGkPrac(allSeries);
+
+    document.getElementById("gk-p-reset-filters")?.addEventListener("click", () => {
+      resetGkGlobalFilters();
+      rerender();
+      showToast("↺ 已重置筛选条件");
+    });
 
     const bindVal = (id, fn) => {
       const el = document.getElementById(id);
@@ -4093,43 +4245,7 @@
   }
 
   function updateCpaGlobalFilterBar() {
-    const slot = document.getElementById("cpa-global-filter-bar");
-    if (!slot || !DATA.cpaTax) return;
-    const d = STATE.cpa.dash;
-    const tb = STATE.cpa.tb;
-    const tmaps = buildCpaMaps();
-    const pills = [];
-
-    if (d.dL1 && tmaps.l1[d.dL1]) pills.push(`板块：${d.dL1} ${tmaps.l1[d.dL1].name}`);
-    if (d.dL2 && tmaps.l2[d.dL2]) pills.push(`章节：${d.dL2} ${tmaps.l2[d.dL2].name}`);
-    if (d.dL3 && tmaps.l3[d.dL3]) pills.push(`考点：${tmaps.l3[d.dL3].name}`);
-    if (d.yrMin !== 2019 || d.yrMax !== 2023) pills.push(`年份：${d.yrMin}–${d.yrMax}`);
-    if (d.qtypes.length !== 4) pills.push(`题型：${d.qtypes.length ? d.qtypes.join("/") : "无"}`);
-    if (d.abils.length !== 3) pills.push(`能力：${d.abils.length ? d.abils.join("/") : "无"}`);
-    if (tb.sec !== "ALL") pills.push(`小节：${tb.sec}`);
-    if (tb.kw && tb.kw.trim()) pills.push(`例题关键词：${tb.kw.trim()}`);
-
-    if (!pills.length) {
-      slot.innerHTML = "";
-      slot.classList.add("hidden");
-      return;
-    }
-    slot.classList.remove("hidden");
-    slot.innerHTML = `
-      <div class="global-filter-bar">
-        <div class="global-filter-pills">
-          <span class="gfb-label">🔗 跨模块同步筛选：</span>
-          ${pills.map((txt) => `<span class="gfb-pill">${esc(txt)}</span>`).join("")}
-        </div>
-        <button type="button" class="btn btn-sm btn-ghost" id="cpa-global-reset-btn">↺ 重置全部筛选</button>
-      </div>
-    `;
-    document.getElementById("cpa-global-reset-btn")?.addEventListener("click", () => {
-      resetCpaGlobalFilters();
-      renderCpa();
-      resizeAllCharts();
-      showToast("↺ 已重置全部 CPA 筛选条件");
-    });
+    // v3.0: top cross-module sync filter bar removed; underlying cross-module state sync remains intact.
   }
 
   function renderCpa() {
@@ -4145,7 +4261,6 @@
         <button type="button" class="subtab-btn ${st.tab === "notes" ? "active" : ""}" data-cpa-tab="notes">📝 结构化笔记（全30章·Markmap）</button>
         <button type="button" class="subtab-btn ${st.tab === "sgd" ? "active" : ""}" data-cpa-tab="sgd">🧭 个人 SGD 诊断与靶向清零</button>
       </div>
-      <div id="cpa-global-filter-bar" class="hidden"></div>
       <div id="cpa-tab-body"></div>
     `;
 
@@ -4763,7 +4878,10 @@
               </div>
             </div>
             <div class="field-group" style="justify-content:flex-end;">
-              <label class="check-label"><input type="checkbox" id="cpa-p-cross" ${p.includeCross ? "checked" : ""} /> 纳入跨章相关题</label>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <label class="check-label"><input type="checkbox" id="cpa-p-cross" ${p.includeCross ? "checked" : ""} /> 纳入跨章相关题</label>
+                <button type="button" class="btn btn-sm btn-ghost" id="cpa-p-reset-filters">↺ 重置筛选</button>
+              </div>
             </div>
           </div>
         </div>
@@ -5009,6 +5127,12 @@
     if (expR) expR.addEventListener("change", () => (p.expRandom = expR.checked));
     if (expA) expA.addEventListener("change", () => (p.expAns = expA.checked));
 
+    document.getElementById("cpa-p-reset-filters")?.addEventListener("click", () => {
+      resetCpaGlobalFilters();
+      rerender();
+      showToast("↺ 已重置筛选条件");
+    });
+
     const expBtn = document.getElementById("cpa-exp-btn");
     if (expBtn) {
       expBtn.addEventListener("click", () => {
@@ -5136,6 +5260,27 @@
       );
     }
 
+    const EX_SORT_OPTIONS = ["教材顺序", "按章号倒序", "未做优先", "🎲 随机排序"];
+    if (!EX_SORT_OPTIONS.includes(tb.sort)) tb.sort = "教材顺序";
+    if (tb.mode !== "stu" && tb.mode !== "coach") tb.mode = "stu";
+
+    if (tb.sort === "按章号倒序") {
+      tmp = tmp.slice().reverse();
+    } else if (tb.sort === "未做优先") {
+      const stOrder = { "未练习": 0, "卡壳": 1, "待二刷": 2, "已掌握": 3 };
+      tmp = tmp.slice().sort((a, b) => {
+        const sa = stOrder[PROGRESS.cpaEx[a.example_id] || "未练习"] ?? 0;
+        const sb = stOrder[PROGRESS.cpaEx[b.example_id] || "未练习"] ?? 0;
+        if (sa !== sb) return sa - sb;
+        const ca = parseChapterNum(a.chapter_id || a.l2_id, a.chapter_name);
+        const cb = parseChapterNum(b.chapter_id || b.l2_id, b.chapter_name);
+        if (ca !== cb) return ca - cb;
+        return Number(a.ex_no || 0) - Number(b.ex_no || 0);
+      });
+    } else if (tb.sort === "🎲 随机排序") {
+      tmp = shuffleWithSeed(tmp, tb.seed || 303);
+    }
+
     const filtered = filterByStatus(tmp, "example_id", PROGRESS.cpaEx, tb.statusFilter);
     const pgSz = 10;
     const exTot = filtered.length;
@@ -5143,8 +5288,24 @@
     if (tb.page > pgTot) tb.page = 1;
     const pageRows = filtered.slice((tb.page - 1) * pgSz, tb.page * pgSz);
 
+    const scopeName =
+      tb.l3 !== "ALL"
+        ? `${tb.l3} ${(tmaps.l3[tb.l3] || {}).name || ""}`
+        : tb.l2 !== "ALL"
+          ? `${tb.l2} ${(tmaps.l2[tb.l2] || {}).name || ""}`
+          : tb.l1 !== "ALL"
+            ? `${tb.l1} ${(tmaps.l1[tb.l1] || {}).name || ""}`
+            : "全书30章";
+    const defaultExExpTitle = `CPA会计教材例题专项：${scopeName}`;
+    if (!tb.expTitle || tb._lastScopeTitle !== defaultExExpTitle) {
+      if (!tb.expTitle || tb.expTitle === tb._lastScopeTitle) {
+        tb.expTitle = defaultExExpTitle;
+      }
+      tb._lastScopeTitle = defaultExExpTitle;
+    }
+
     let html = `
-      <h3 style="margin:0 0 12px;font-size:17px;">📚 2026 CPA《会计》全书教材例题库（全30章精准截尾 + 三态刷题跟踪）</h3>
+      <h3 style="margin:0 0 12px;font-size:17px;">📚 2026 CPA《会计》全书教材例题库（全30章精准截尾 + 分层双模式练习与组卷）</h3>
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">已覆盖教材章节</div><div class="kpi-value">${pstats.chapters_with_examples || 30} / ${pstats.total_chapters || 30} 章</div></div>
         <div class="kpi-card"><div class="kpi-label">精准截尾例题总数</div><div class="kpi-value">${pstats.examples_extracted || exs.length} 道</div></div>
@@ -5153,8 +5314,28 @@
       </div>
 
       <details class="filter-box" open>
-        <summary>🔍 教材例题多维筛选器（板块 × 章节 × 细分考点 × 小节 × 关键词）</summary>
+        <summary>🔍 教材例题多维筛选器（当前命中 ${tmp.length} 例 · 板块 × 章节 × 细分考点 × 小节 × 排序 × 双模式）</summary>
         <div class="filter-body">
+          <div class="filter-grid">
+            <div class="field-group" style="grid-column: span 2;">
+              <span class="field-label">练习模式</span>
+              <div class="chip-group">
+                <button type="button" class="chip ${tb.mode === "stu" ? "active" : ""}" data-cpa-tbmode="stu">🎯 刷题模式</button>
+                <button type="button" class="chip ${tb.mode === "coach" ? "active" : ""}" data-cpa-tbmode="coach">👨‍🏫 教师/组卷模式</button>
+              </div>
+            </div>
+            <div class="field-group">
+              <span class="field-label">例题排序方式</span>
+              <div style="display:flex;gap:6px;">
+                <select id="cpa-tb-sort">${EX_SORT_OPTIONS.map((op) => `<option value="${esc(op)}" ${tb.sort === op ? "selected" : ""}>${esc(op)}</option>`).join("")}</select>
+                ${tb.sort === "🎲 随机排序" ? `<button type="button" class="btn btn-sm" id="cpa-tb-shuffle">🔀 洗牌</button>` : ""}
+              </div>
+            </div>
+            <div class="field-group" style="justify-content:flex-end;align-items:flex-end;">
+              <button type="button" class="btn btn-sm btn-ghost" id="cpa-tb-reset-filters">↺ 重置筛选</button>
+            </div>
+          </div>
+
           <div class="filter-grid">
             <div class="field-group">
               <span class="field-label">第1层：六大板块</span>
@@ -5198,7 +5379,7 @@
     if (tmp.length === 0) {
       html += `<div class="empty-state">当前条件下没有匹配的教材例题。</div>`;
       body.innerHTML = html;
-      bindCpaTbEvents([], 1);
+      bindCpaTbEvents([], [], 1, tmaps, defaultExExpTitle);
       return;
     }
 
@@ -5207,14 +5388,38 @@
     if (exTot === 0) {
       html += `<div class="empty-state">当前作答状态筛选下暂无教材例题，请切换上方状态标签或先练习标记。</div>`;
       body.innerHTML = html;
-      bindCpaTbEvents(tmp, pgTot);
+      bindCpaTbEvents(tmp, filtered, pgTot, tmaps, defaultExExpTitle);
       return;
+    }
+
+    if (tb.mode === "coach") {
+      const maxExp = Math.min(40, exTot);
+      if (tb._lastExpTot !== exTot) {
+        tb.expCount = Math.min(15, exTot);
+        tb._lastExpTot = exTot;
+      }
+      tb.expCount = Math.max(1, Math.min(Number(tb.expCount) || Math.min(15, exTot), maxExp));
+      html += `
+        <div class="coach-export-box">
+          <div class="field-group" style="max-width:110px;">
+            <span class="field-label">导出例题数</span>
+            <input type="number" id="cpa-tb-exp-n" min="1" max="${maxExp}" value="${tb.expCount}" />
+          </div>
+          <div class="field-group" style="flex:1;min-width:220px;">
+            <span class="field-label">例题练习卷标题</span>
+            <input type="text" id="cpa-tb-exp-title" value="${esc(tb.expTitle)}" />
+          </div>
+          <label class="check-label" style="padding-bottom:6px;"><input type="checkbox" id="cpa-tb-exp-rand" ${tb.expRandom ? "checked" : ""} /> 🔀 随机抽题</label>
+          <label class="check-label" style="padding-bottom:6px;"><input type="checkbox" id="cpa-tb-exp-meta" ${tb.expMeta !== false ? "checked" : ""} /> 显示章节/考点题头</label>
+          <button type="button" class="btn btn-primary" id="cpa-tb-exp-btn">🖨️ 导出/打印例题练习卷 (PDF)</button>
+        </div>
+      `;
     }
 
     html += `
       <div class="toolbar">
         <div class="toolbar-left" data-pager="cpa-tb">
-          ${buildPagerHtml(tb.page, pgTot, exTot, "道教材例题", "每道均可标记「已掌握 / 待二刷 / 卡壳」")}
+          ${buildPagerHtml(tb.page, pgTot, exTot, "道教材例题", tb.mode === "stu" ? "刷题模式：默认折叠卡片，按需展开核对" : "教师/组卷模式：支持高清原书截图一键排版导出")}
         </div>
         <div class="toolbar-right">
           <button type="button" class="btn btn-sm" id="cpa-tb-toggle-all">${tb.expandAll ? "📁 收起本页全部例题" : "📂 展开本页全部例题"}</button>
@@ -5277,10 +5482,10 @@
     body.innerHTML = html;
     // Hydrate any auto-opened example cards immediately
     body.querySelectorAll("details[open][data-lazy-gallery]").forEach((det) => hydrateScanGallery(det));
-    bindCpaTbEvents(tmp, pgTot);
+    bindCpaTbEvents(tmp, filtered, pgTot, tmaps, defaultExExpTitle);
   }
 
-  function bindCpaTbEvents(allMatched, pgTot) {
+  function bindCpaTbEvents(allMatched, filtered, pgTot, tmaps, defaultExExpTitle) {
     const tb = STATE.cpa.tb;
     const rerender = () => renderCpaTb();
 
@@ -5288,6 +5493,86 @@
       const el = document.getElementById(id);
       if (el) el.addEventListener("change", () => fn(el));
     };
+
+    document.querySelectorAll("[data-cpa-tbmode]").forEach((b) =>
+      b.addEventListener("click", () => {
+        tb.mode = b.getAttribute("data-cpa-tbmode");
+        rerender();
+      })
+    );
+    bindVal("cpa-tb-sort", (el) => {
+      tb.sort = el.value;
+      tb.expandAll = false;
+      tb.page = 1;
+      rerender();
+    });
+    document.getElementById("cpa-tb-shuffle")?.addEventListener("click", () => {
+      tb.seed = Math.floor(Math.random() * 99999) + 1;
+      tb.page = 1;
+      rerender();
+    });
+    document.getElementById("cpa-tb-reset-filters")?.addEventListener("click", () => {
+      resetCpaGlobalFilters();
+      tb.sort = "教材顺序";
+      tb.expandAll = false;
+      rerender();
+      showToast("↺ 已重置例题筛选条件");
+    });
+
+    const expN = document.getElementById("cpa-tb-exp-n");
+    const expT = document.getElementById("cpa-tb-exp-title");
+    const expR = document.getElementById("cpa-tb-exp-rand");
+    const expM = document.getElementById("cpa-tb-exp-meta");
+    if (expN) {
+      expN.addEventListener("change", () => {
+        const cap = Math.min(40, Math.max(1, filtered.length));
+        tb.expCount = Math.max(1, Math.min(Number(expN.value) || 1, cap));
+        expN.value = String(tb.expCount);
+      });
+    }
+    if (expT) expT.addEventListener("input", () => (tb.expTitle = expT.value));
+    if (expR) expR.addEventListener("change", () => (tb.expRandom = expR.checked));
+    if (expM) expM.addEventListener("change", () => (tb.expMeta = expM.checked));
+
+    document.getElementById("cpa-tb-exp-btn")?.addEventListener("click", () => {
+      let pool = filtered.slice();
+      if (!pool.length) {
+        showToast("⚠️ 当前没有可导出的教材例题", "warn");
+        return;
+      }
+      if (tb.expRandom) pool = shuffleWithSeed(pool, Math.floor(Math.random() * 99999) + 1);
+      const rawN = expN ? Number(expN.value) : tb.expCount;
+      const limitN = Math.max(1, Math.min(rawN || Math.min(15, pool.length), Math.min(40, pool.length)));
+      tb.expCount = limitN;
+      const picked = pool.slice(0, limitN);
+      const title = (tb.expTitle || defaultExExpTitle || "CPA会计教材例题专项").trim();
+      const showMeta = tb.expMeta !== false;
+
+      const itemsHtml = picked
+        .map((ex, idx) => {
+          const l3Name = (tmaps && tmaps.l3 && tmaps.l3[ex.l3_id] ? tmaps.l3[ex.l3_id].name : "") || ex.kp_title || ex.l3_id || "";
+          const pgs = ex.textbook_pages || [];
+          const pSpan = pgs.length ? `p.${pgs[0]}–${pgs[pgs.length - 1]}` : "";
+          const metaParts = [`例 ${idx + 1}`, ex.title, `${ex.chapter_id} ${ex.chapter_name}${pSpan ? `（${pSpan}）` : ""}`];
+          if (l3Name) metaParts.push(l3Name);
+          const hdrHtml = showMeta
+            ? `<div class="print-item-meta">${esc(metaParts.join(" ｜ "))}</div>`
+            : `<div class="print-item-meta">例 ${idx + 1} ｜ ${esc(ex.title)}</div>`;
+          const bodyHtml = ex.img
+            ? `<img src="${esc(assetUrl(ex.img))}" referrerpolicy="strict-origin-when-cross-origin" alt="${esc(ex.title)}" />`
+            : `<div class="print-item-text">${esc(ex.text || "")}</div>`;
+          return `<div class="print-ex-item">${hdrHtml}${bodyHtml}</div>`;
+        })
+        .join("");
+
+      triggerPrintSheet(`
+        <div class="print-header">
+          <h2>${esc(title)}</h2>
+          <p>GT EDU 科学应试 v${DASHBOARD_VERSION} · CPA《会计》2026官方教材例题专项练习（共 ${picked.length} 例 · 原书高清截图排版 · 在打印弹窗选择「另存为 PDF」）</p>
+        </div>
+        ${itemsHtml}
+      `);
+    });
 
     bindVal("cpa-tb-l1", (el) => {
       syncCpaKnowledge(el.value, "ALL", "ALL", "tb");
@@ -5523,7 +5808,8 @@
   function syncUnifiedLocalData() {
     try {
       const payload = {
-        version: 2,
+        version: 3,
+        app_version: DASHBOARD_VERSION,
         updated_at: new Date().toISOString(),
         progress: {
           gk: PROGRESS.gk,
@@ -5534,6 +5820,7 @@
         question_meta: USER_DATA.questionMeta,
         cpa_kp_overrides: USER_DATA.cpaKpOverrides,
         cpa_notes_custom: USER_DATA.cpaNotesCustom,
+        cpa_playbooks_custom: USER_DATA.cpaPlaybooksCustom,
         cpa_hint_log: USER_DATA.cpaHintLog,
         cpa_cloze_self: USER_DATA.cpaClozeSelf,
         cpa_annotations: USER_DATA.cpaAnnotations,
@@ -5635,63 +5922,462 @@
     `;
   }
 
-  function renderPlaybookStageCardsHtml(chPb) {
+  const PB_VALID_SIDES = ["借", "贷", "借或贷", "贷或借", "差额", "差额借或贷"];
+
+  function _yamlQuote(str) {
+    const s = String(str == null ? "" : str);
+    if (!s) return '""';
+    const needsQuote =
+      /^[\s\-?:,\[\]{}#&*!|>'"%@`]|[\s]$|[:#\n\r\t"]|\b(?:true|false|null|yes|no|on|off)\b/i.test(s) ||
+      /^\d+(?:\.\d+)?$/.test(s);
+    if (!needsQuote) return s;
+    return '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "") + '"';
+  }
+
+  function serializePlaybookToYaml(pb) {
+    if (!pb || typeof pb !== "object") return "";
+    const out = [];
+    out.push(`chapter_id: ${_yamlQuote(pb.chapter_id || "")}`);
+    out.push(`chapter_title: ${_yamlQuote(pb.chapter_title || "")}`);
+    out.push(`skeleton: ${_yamlQuote(pb.skeleton || "")}`);
+    out.push("stages:");
+    for (const stg of pb.stages || []) {
+      out.push(`  - stage_id: ${_yamlQuote(stg.stage_id || "")}`);
+      out.push(`    title: ${_yamlQuote(stg.title || stg.stage_id || "")}`);
+      const plays = stg.plays || [];
+      if (!plays.length) {
+        out.push("    plays: []");
+        continue;
+      }
+      out.push("    plays:");
+      for (const pl of plays) {
+        const pid = pl.id || pl.play_id || "";
+        const pname = pl.name || pl.title || "";
+        out.push(`      - id: ${_yamlQuote(pid)}`);
+        out.push(`        name: ${_yamlQuote(pname)}`);
+        if (pl.freq_tag) out.push(`        freq_tag: ${_yamlQuote(pl.freq_tag)}`);
+        const triggers = Array.isArray(pl.triggers)
+          ? pl.triggers.filter(Boolean)
+          : pl.trigger
+            ? [String(pl.trigger)]
+            : [];
+        if (triggers.length) {
+          out.push("        triggers:");
+          for (const t of triggers) out.push(`          - ${_yamlQuote(t)}`);
+        } else {
+          out.push("        triggers: []");
+        }
+        const gqs = Array.isArray(pl.guide_questions) ? pl.guide_questions.filter(Boolean) : [];
+        if (gqs.length) {
+          out.push("        guide_questions:");
+          for (const g of gqs) out.push(`          - ${_yamlQuote(g)}`);
+        }
+        const steps = Array.isArray(pl.steps) ? pl.steps.filter(Boolean) : [];
+        if (steps.length) {
+          out.push("        steps:");
+          for (const st of steps) out.push(`          - ${_yamlQuote(st)}`);
+        } else {
+          out.push("        steps: []");
+        }
+        const entries = Array.isArray(pl.entries) ? pl.entries.filter((e) => e && Array.isArray(e.lines) && e.lines.length) : [];
+        if (entries.length) {
+          out.push("        entries:");
+          for (const en of entries) {
+            out.push(`          - label: ${_yamlQuote(en.label || "核心分录")}`);
+            out.push("            lines:");
+            for (const ln of en.lines || []) {
+              const parts = [
+                `side: ${_yamlQuote(ln.side || "借")}`,
+                `account: ${_yamlQuote(ln.account || "")}`,
+              ];
+              if (ln.basis) parts.push(`basis: ${_yamlQuote(ln.basis)}`);
+              out.push(`              - {${parts.join(", ")}}`);
+            }
+          }
+        } else {
+          out.push("        entries: []");
+        }
+        const pitfalls = Array.isArray(pl.pitfalls)
+          ? pl.pitfalls.filter(Boolean)
+          : Array.isArray(pl.traps)
+            ? pl.traps.filter(Boolean)
+            : [];
+        if (pitfalls.length) {
+          out.push("        pitfalls:");
+          for (const pf of pitfalls) out.push(`          - ${_yamlQuote(pf)}`);
+        } else {
+          out.push("        pitfalls: []");
+        }
+        const ev = pl.evidence || {};
+        const evQs = Array.isArray(ev.questions) ? ev.questions.filter(Boolean) : [];
+        const evExs = Array.isArray(ev.examples) ? ev.examples.filter(Boolean) : [];
+        out.push("        evidence:");
+        if (evQs.length) {
+          out.push(`          questions: [${evQs.map((q) => _yamlQuote(q)).join(", ")}]`);
+        } else {
+          out.push("          questions: []");
+        }
+        if (evExs.length) {
+          out.push(`          examples: [${evExs.map((x) => _yamlQuote(x)).join(", ")}]`);
+        } else {
+          out.push("          examples: []");
+        }
+        out.push(`        status: ${_yamlQuote(pl.status || "verified")}`);
+      }
+    }
+    return out.join("\n") + "\n";
+  }
+
+  function _cloneJson(obj) {
+    return JSON.parse(JSON.stringify(obj));
+  }
+
+  function _saveCustomChapterPlaybook(chId, pbObj) {
+    USER_DATA.cpaPlaybooksCustom[chId] = pbObj;
+    saveStorageMap(STORAGE_KEYS.cpaPlaybooksCustom, USER_DATA.cpaPlaybooksCustom);
+    syncUnifiedLocalData();
+    bumpUnsavedChanges();
+  }
+
+  function _nextPlayIdForChapter(chPb, chId) {
+    let maxN = 0;
+    const re = new RegExp(`^${chId}-P(\\d+)$`, "i");
+    for (const stg of chPb.stages || []) {
+      for (const pl of stg.plays || []) {
+        const m = String(pl.id || pl.play_id || "").match(re);
+        if (m) maxN = Math.max(maxN, parseInt(m[1], 10));
+      }
+    }
+    return `${chId}-P${String(maxN + 1).padStart(2, "0")}`;
+  }
+
+  function _buildEntryLineEditorRowHtml(line) {
+    const side = (line && line.side) || "借";
+    const acct = (line && line.account) || "";
+    const basis = (line && line.basis) || "";
+    return `
+      <div class="pb-entry-line-row" data-pb-line-row>
+        <select data-pb-line-side>
+          ${PB_VALID_SIDES.map((s) => `<option value="${esc(s)}" ${side === s ? "selected" : ""}>${esc(s)}</option>`).join("")}
+        </select>
+        <input type="text" data-pb-line-acct value="${esc(acct)}" placeholder="会计科目（如：银行存款）" />
+        <input type="text" data-pb-line-basis value="${esc(basis)}" placeholder="金额口径/算式（可选）" />
+        <button type="button" class="btn btn-sm btn-danger-ghost" data-pb-del-line title="删除此行">×</button>
+      </div>`;
+  }
+
+  function _buildEntryBlockEditorHtml(entry) {
+    const lbl = (entry && entry.label) || "";
+    const lines = entry && Array.isArray(entry.lines) && entry.lines.length
+      ? entry.lines
+      : [{ side: "借", account: "", basis: "" }, { side: "贷", account: "", basis: "" }];
+    return `
+      <div class="pb-entry-editor-card" data-pb-entry-block>
+        <div class="pb-entry-editor-head">
+          <input type="text" data-pb-entry-label value="${esc(lbl)}" placeholder="分录块标题（如：取得控制权初始确认）" />
+          <button type="button" class="btn btn-sm btn-danger-ghost" data-pb-del-entry>🗑️ 删除分录块</button>
+        </div>
+        <div class="pb-entry-lines-list" data-pb-lines-list>
+          ${lines.map((ln) => _buildEntryLineEditorRowHtml(ln)).join("")}
+        </div>
+        <div>
+          <button type="button" class="btn btn-sm btn-ghost" data-pb-add-line>➕ 添加分录行</button>
+        </div>
+      </div>`;
+  }
+
+  function openPlaybookCardEditor(chId, stageId, playId) {
+    const modal = document.getElementById("playbook-card-modal");
+    const titleEl = document.getElementById("pb-modal-title");
+    const subEl = document.getElementById("pb-modal-sub");
+    const bodyEl = document.getElementById("pb-modal-body");
+    const basePb = getEffectiveChapterPlaybook(chId);
+    if (!modal || !bodyEl || !basePb) return;
+
+    const pbCopy = _cloneJson(basePb);
+    const stageObj = (pbCopy.stages || []).find((s) => s.stage_id === stageId) || (pbCopy.stages || [])[0];
+    if (!stageObj) return;
+    const existingIdx = playId
+      ? (stageObj.plays || []).findIndex((p) => (p.id || p.play_id) === playId)
+      : -1;
+    const isEdit = existingIdx >= 0;
+    const playObj = isEdit
+      ? stageObj.plays[existingIdx]
+      : {
+          id: _nextPlayIdForChapter(pbCopy, chId),
+          name: "",
+          freq_tag: "",
+          triggers: [],
+          guide_questions: [],
+          steps: [],
+          entries: [],
+          pitfalls: [],
+          evidence: { questions: [], examples: [] },
+          status: "verified",
+        };
+
+    const np = normalizePlay(playObj);
+    const triggerLines = Array.isArray(playObj.triggers)
+      ? playObj.triggers.filter(Boolean).join("\n")
+      : playObj.trigger
+        ? String(playObj.trigger)
+        : "";
+    const guideLines = (np.guideQuestions || []).join("\n");
+    const stepLines = (np.steps || []).join("\n");
+    const pitfallLines = (np.pitfalls || []).join("\n");
+
+    if (titleEl) {
+      titleEl.textContent = isEdit
+        ? `✏️ 编辑卡片 · ${playObj.id || playObj.play_id || ""}`
+        : `➕ 新增实战套路卡片 · ${playObj.id}`;
+    }
+    if (subEl) {
+      subEl.textContent = `${chId} ${pbCopy.chapter_title || ""} ｜ ${stageObj.title || stageObj.stage_id}`;
+    }
+
+    bodyEl.innerHTML = `
+      <form id="pb-card-edit-form" class="pb-edit-form">
+        <div class="pb-edit-grid-2">
+          <div class="field-group">
+            <span class="field-label">卡片名称（name）*</span>
+            <input type="text" id="pb-f-name" value="${esc(np.title)}" placeholder="请输入通用准则通法标题..." required />
+          </div>
+          <div class="field-group">
+            <span class="field-label">考频标签（freq_tag）</span>
+            <input type="text" id="pb-f-freq" value="${esc(np.freqTag)}" placeholder="如：5年5考 · 必考" />
+          </div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">触发信号（triggers，每行一条）</span>
+          <textarea id="pb-f-triggers" rows="2" placeholder="每行一条触发条件/常见考法语境...">${esc(triggerLines)}</textarea>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">苏格拉底引导提问（guide_questions，每行一条）</span>
+          <textarea id="pb-f-guides" rows="2" placeholder="每行一条审题反问提示（供刷题提示阶梯使用）...">${esc(guideLines)}</textarea>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">解题通法与核心思路（steps，每行一步）</span>
+          <textarea id="pb-f-steps" rows="4" placeholder="每行一步判断逻辑或计算步骤...">${esc(stepLines)}</textarea>
+        </div>
+
+        <div class="field-group">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+            <span class="field-label" style="margin:0;">会计分录块（entries，纯判断/计算类可留空）</span>
+            <button type="button" class="btn btn-sm btn-ghost" id="pb-add-entry-btn">➕ 新增分录块</button>
+          </div>
+          <div id="pb-entries-editor" class="pb-entries-editor">
+            ${(np.entries || []).map((en) => _buildEntryBlockEditorHtml(en)).join("")}
+          </div>
+        </div>
+
+        <div class="field-group">
+          <span class="field-label">考场刹车与易错坑（pitfalls，每行一条）</span>
+          <textarea id="pb-f-pitfalls" rows="3" placeholder="每行一条易错点/准则红线...">${esc(pitfallLines)}</textarea>
+        </div>
+
+        <div class="pb-modal-footer">
+          ${isEdit ? `<button type="button" class="btn btn-danger-ghost btn-sm" id="pb-delete-card-btn">🗑️ 删除本卡</button>` : `<span></span>`}
+          <div class="pb-modal-footer-right">
+            <button type="button" class="btn btn-ghost btn-sm" data-close-modal="playbook-card-modal">取消</button>
+            <button type="submit" class="btn btn-primary btn-sm">💾 保存卡片</button>
+          </div>
+        </div>
+      </form>
+    `;
+
+    const entriesWrap = document.getElementById("pb-entries-editor");
+    document.getElementById("pb-add-entry-btn")?.addEventListener("click", () => {
+      if (!entriesWrap) return;
+      const tmpDiv = document.createElement("div");
+      tmpDiv.innerHTML = _buildEntryBlockEditorHtml({ label: "", lines: [{ side: "借", account: "", basis: "" }, { side: "贷", account: "", basis: "" }] });
+      entriesWrap.appendChild(tmpDiv.firstElementChild);
+    });
+
+    entriesWrap?.addEventListener("click", (ev) => {
+      const addLineBtn = ev.target.closest("[data-pb-add-line]");
+      if (addLineBtn) {
+        const block = addLineBtn.closest("[data-pb-entry-block]");
+        const list = block?.querySelector("[data-pb-lines-list]");
+        if (list) {
+          const tmpDiv = document.createElement("div");
+          tmpDiv.innerHTML = _buildEntryLineEditorRowHtml({ side: "借", account: "", basis: "" });
+          list.appendChild(tmpDiv.firstElementChild);
+        }
+        return;
+      }
+      const delLineBtn = ev.target.closest("[data-pb-del-line]");
+      if (delLineBtn) {
+        delLineBtn.closest("[data-pb-line-row]")?.remove();
+        return;
+      }
+      const delEntryBtn = ev.target.closest("[data-pb-del-entry]");
+      if (delEntryBtn) {
+        delEntryBtn.closest("[data-pb-entry-block]")?.remove();
+      }
+    });
+
+    document.getElementById("pb-delete-card-btn")?.addEventListener("click", () => {
+      if (!window.confirm(`确定删除卡片「${playObj.id} ${np.title}」吗？可随时通过「恢复默认卡片」撤销。`)) return;
+      stageObj.plays.splice(existingIdx, 1);
+      _saveCustomChapterPlaybook(chId, pbCopy);
+      modal.classList.add("hidden");
+      renderCpaNotes();
+      showToast(`🗑️ 已删除卡片 ${playObj.id}`);
+    });
+
+    document.getElementById("pb-card-edit-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const splitLines = (id) =>
+        String(document.getElementById(id)?.value || "")
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+
+      const newName = String(document.getElementById("pb-f-name")?.value || "").trim();
+      if (!newName) {
+        showToast("⚠️ 卡片名称不能为空", "warn");
+        return;
+      }
+      const newFreq = String(document.getElementById("pb-f-freq")?.value || "").trim();
+      const newTriggers = splitLines("pb-f-triggers");
+      const newGuides = splitLines("pb-f-guides");
+      const newSteps = splitLines("pb-f-steps");
+      const newPitfalls = splitLines("pb-f-pitfalls");
+
+      const newEntries = [];
+      entriesWrap?.querySelectorAll("[data-pb-entry-block]").forEach((blk) => {
+        const lbl = String(blk.querySelector("[data-pb-entry-label]")?.value || "").trim() || "核心分录";
+        const lines = [];
+        blk.querySelectorAll("[data-pb-line-row]").forEach((row) => {
+          const side = String(row.querySelector("[data-pb-line-side]")?.value || "借").trim();
+          const account = String(row.querySelector("[data-pb-line-acct]")?.value || "").trim();
+          const basis = String(row.querySelector("[data-pb-line-basis]")?.value || "").trim();
+          if (account) {
+            const lnObj = { side, account };
+            if (basis) lnObj.basis = basis;
+            lines.push(lnObj);
+          }
+        });
+        if (lines.length) {
+          newEntries.push({ label: lbl, lines });
+        }
+      });
+
+      const updatedPlay = {
+        ...playObj,
+        id: playObj.id || playObj.play_id || _nextPlayIdForChapter(pbCopy, chId),
+        name: newName,
+        freq_tag: newFreq,
+        triggers: newTriggers,
+        guide_questions: newGuides,
+        steps: newSteps,
+        entries: newEntries,
+        pitfalls: newPitfalls,
+        evidence: playObj.evidence || { questions: [], examples: [] },
+        status: playObj.status || "verified",
+      };
+      delete updatedPlay.title;
+      delete updatedPlay.trigger;
+      delete updatedPlay.traps;
+
+      if (isEdit) {
+        stageObj.plays[existingIdx] = updatedPlay;
+      } else {
+        if (!Array.isArray(stageObj.plays)) stageObj.plays = [];
+        stageObj.plays.push(updatedPlay);
+      }
+      _saveCustomChapterPlaybook(chId, pbCopy);
+      modal.classList.add("hidden");
+      renderCpaNotes();
+      showToast(`💾 已保存卡片 ${updatedPlay.id}（卡片视图与挖空自测已实时同步）`, "success");
+    });
+
+    modal.classList.remove("hidden");
+  }
+
+  function renderPlaybookStageCardsHtml(chPb, chId) {
     if (!chPb || !Array.isArray(chPb.stages) || !chPb.stages.length) return "";
+    const resolvedChId = chId || chPb.chapter_id || "";
+    const hasCustomPb = Boolean(resolvedChId && USER_DATA.cpaPlaybooksCustom && USER_DATA.cpaPlaybooksCustom[resolvedChId]);
     const stagesHtml = chPb.stages
       .map((stg) => {
         const plays = stg.plays || [];
-        if (!plays.length) return "";
-        const playsHtml = plays
-          .map((pl) => {
-            const np = normalizePlay(pl);
-            const titleTxt = np.id ? `${np.id} ${np.title}` : np.title;
-            const stepsHtml = np.steps.length
-              ? `<ol class="playbook-steps">${np.steps.map((st) => `<li>${formatInlineMdLite(st)}</li>`).join("")}</ol>`
-              : "";
-            const entriesHtml = np.entries.length
-              ? np.entries
-                  .map((e) => {
-                    const lines = (e.lines || []).map((ln) => ({
-                      side: ln.side || "借",
-                      account: ln.account || "",
-                      basis: ln.basis || "",
-                    }));
-                    return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
-                  })
-                  .join("")
-              : "";
-            const pitfallsHtml = np.pitfalls.length
-              ? `<ul class="playbook-traps">${np.pitfalls.map((tr) => `<li>⚠️ ${formatInlineMdLite(stripLeadingWarn(tr))}</li>`).join("")}</ul>`
-              : "";
-            const jumpBtn = np.qids.length
-              ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(np.qids.join(","))}" data-jump-title="${esc(titleTxt)}">🚀 关联真题 (${np.qids.length}题)</button>`
-              : "";
-            return `
-              <div class="playbook-play-card">
-                <div class="playbook-play-head">
-                  <strong>${esc(titleTxt)}</strong>
-                  ${np.freqTag ? `<span class="playbook-freq-badge">${esc(np.freqTag)}</span>` : ""}
-                  ${jumpBtn}
-                </div>
-                ${np.trigger ? `<div style="font-size:12.5px;color:#475569;margin-bottom:4px;"><strong>触发条件：</strong>${formatInlineMdLite(np.trigger)}</div>` : ""}
-                ${stepsHtml}
-                ${entriesHtml}
-                ${pitfallsHtml}
-              </div>`;
-          })
-          .join("");
+        const playsHtml = plays.length
+          ? plays
+              .map((pl) => {
+                const np = normalizePlay(pl);
+                const titleTxt = np.id ? `${np.id} ${np.title}` : np.title;
+                const stepsHtml = np.steps.length
+                  ? `<ol class="playbook-steps">${np.steps.map((st) => `<li>${formatInlineMdLite(st)}</li>`).join("")}</ol>`
+                  : "";
+                const entriesHtml = np.entries.length
+                  ? np.entries
+                      .map((e) => {
+                        const lines = (e.lines || []).map((ln) => ({
+                          side: ln.side || "借",
+                          account: ln.account || "",
+                          basis: ln.basis || "",
+                        }));
+                        const lblHtml = e.label ? `<div class="je-block-title">${esc(e.label)}</div>` : "";
+                        return `<div class="je-block-wrap">${lblHtml}${entryLinesToCardHtml(lines, false)}</div>`;
+                      })
+                      .join("")
+                  : "";
+                const pitfallsHtml = np.pitfalls.length
+                  ? `<ul class="playbook-traps">${np.pitfalls.map((tr) => `<li>⚠️ ${formatInlineMdLite(stripLeadingWarn(tr))}</li>`).join("")}</ul>`
+                  : "";
+                const jumpBtn = np.qids.length
+                  ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(np.qids.join(","))}" data-jump-title="${esc(titleTxt)}">🚀 关联真题 (${np.qids.length}题)</button>`
+                  : "";
+                const editBtn = resolvedChId
+                  ? `<button type="button" class="btn btn-sm btn-ghost pb-edit-btn" data-pb-edit-play="${esc(np.id)}" data-pb-stage="${esc(stg.stage_id || "")}" data-pb-ch="${esc(resolvedChId)}">✏️ 编辑</button>`
+                  : "";
+                return `
+                  <div class="playbook-play-card">
+                    <div class="playbook-play-head">
+                      <strong>${esc(titleTxt)}</strong>
+                      ${np.freqTag ? `<span class="playbook-freq-badge">${esc(np.freqTag)}</span>` : ""}
+                      ${jumpBtn}
+                      ${editBtn}
+                    </div>
+                    ${np.trigger ? `<div style="font-size:12.5px;color:#475569;margin-bottom:4px;"><strong>触发条件：</strong>${formatInlineMdLite(np.trigger)}</div>` : ""}
+                    ${stepsHtml}
+                    ${entriesHtml}
+                    ${pitfallsHtml}
+                  </div>`;
+              })
+              .join("")
+          : `<div class="muted" style="font-size:12.5px;padding:4px 2px;">本阶段暂无套路卡片，可点击右上角「➕ 新增卡片」创建。</div>`;
+        const addBtn = resolvedChId
+          ? `<button type="button" class="btn btn-sm btn-ghost" data-pb-add-stage="${esc(stg.stage_id || "")}" data-pb-ch="${esc(resolvedChId)}">➕ 新增卡片</button>`
+          : "";
         return `
           <div class="playbook-stage-card">
-            <h4 class="playbook-stage-title">${esc(stg.title || stg.stage_id || "")}</h4>
+            <div class="playbook-stage-head">
+              <h4 class="playbook-stage-title">${esc(stg.title || stg.stage_id || "")}</h4>
+              ${addBtn}
+            </div>
             ${playsHtml}
           </div>`;
       })
       .join("");
     if (!stagesHtml) return "";
+    const toolbarHtml = resolvedChId
+      ? `<div class="pb-card-toolbar">
+          <span class="muted" style="font-size:12.5px;">${hasCustomPb ? "✨ 当前显示本机自定义编辑后的套路卡片（已同步至挖空自测）" : "💡 点击任意卡片右上角「✏️ 编辑」可可视化修改，支持导出标准 YAML"}</span>
+          <div class="pb-card-toolbar-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="pb-export-yaml-btn" data-pb-ch="${esc(resolvedChId)}">⬇️ 导出本章 YAML</button>
+            ${hasCustomPb ? `<button type="button" class="btn btn-sm btn-ghost" id="pb-reset-custom-btn" data-pb-ch="${esc(resolvedChId)}">↺ 恢复默认卡片</button>` : ""}
+          </div>
+        </div>`
+      : "";
     return `
       <details class="inner-fold" open style="margin-bottom:12px;">
-        <summary>🧭 本章实战套路卡片视图（解题通法与核心思路 · 支持真题直达）</summary>
-        <div class="inner-fold-body">${stagesHtml}</div>
+        <summary>🧭 本章实战套路卡片视图（解题通法与核心思路 · 支持真题直达与可视化编辑）</summary>
+        <div class="inner-fold-body">${toolbarHtml}${stagesHtml}</div>
       </details>`;
   }
 
@@ -5752,7 +6438,8 @@
           }
           return { side: "？", account: "________", basis: "" };
         });
-        return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
+        const lblHtml = e.label ? `<div class="je-block-title">${esc(e.label)}</div>` : "";
+        return `<div class="je-block-wrap">${lblHtml}${entryLinesToCardHtml(lines, false)}</div>`;
       })
       .join("");
   }
@@ -5833,7 +6520,8 @@
                       account: ln.account || "",
                       basis: ln.basis || "",
                     }));
-                    return `<div style="margin-top:6px;"><div class="muted" style="font-size:12px;">${esc(e.label || "")}</div>${entryLinesToCardHtml(lines, false)}</div>`;
+                    const lblHtml = e.label ? `<div class="je-block-title">${esc(e.label)}</div>` : "";
+                    return `<div class="je-block-wrap">${lblHtml}${entryLinesToCardHtml(lines, false)}</div>`;
                   })
                   .join("");
                 const pitfallsHtml = np.pitfalls.length
@@ -5895,7 +6583,7 @@
     if (!body) return;
     updateCpaGlobalFilterBar();
     const bundle = DATA.cpaNotes || { chapters: {} };
-    const pbChapters = (DATA.cpaPlaybooks && DATA.cpaPlaybooks.chapters) || {};
+    const pbChapters = getEffectivePlaybooksMap();
     const st = STATE.cpa;
     if (!st.noteScope) st.noteScope = "fullbook";
     if (!st.noteEdition) st.noteEdition = "coach";
@@ -5915,7 +6603,7 @@
         };
       });
 
-    const activeChPb = pbChapters[st.noteScope] || null;
+    const activeChPb = getEffectiveChapterPlaybook(st.noteScope);
     const noteKey = `${st.noteScope}_${st.noteEdition}`;
     let baseEntry = null;
     if (st.noteScope === "fullbook") {
@@ -5943,10 +6631,9 @@
       st.noteEdition === "coach"
         ? `<div class="markmap-shell ${st.mmFullscreen ? "is-fullscreen" : ""}" id="cpa-markmap-shell">
             <div class="markmap-toolbar">
-              <span class="muted" style="font-size:12px;">思维导图视图（支持滚轮缩放 / 拖拽平移 / 点击节点展开）</span>
+              <span class="muted" style="font-size:12px;">思维导图视图（默认折叠至第2层 · 支持滚轮缩放 / 拖拽平移 / 点击节点展开）</span>
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-card-toggle">${st.mmCardMode ? "🔀 分录：多行卡" : "🔀 分录：紧凑单行"}</button>
-                <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-expand-s2">🎯 展开②通法</button>
                 <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-expand-all">展开全部</button>
                 <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fold-2">折叠至2级</button>
                 <button type="button" class="btn btn-sm btn-ghost" id="cpa-mm-fit">适应画布</button>
@@ -5955,7 +6642,7 @@
             </div>
             <div class="markmap-box" id="cpa-markmap-box"><svg id="cpa-markmap-svg"></svg></div>
           </div>
-          ${renderPlaybookStageCardsHtml(activeChPb)}`
+          ${renderPlaybookStageCardsHtml(activeChPb, st.noteScope)}`
         : activeChPb
           ? `${renderCloze2SectionHtml(activeChPb)}`
           : `<div class="socratic-hint" style="margin-bottom:10px;">🧠 <strong>主动回忆提示</strong>：先合书口述或默写 <code>[___]</code> 挖空处，再切换「完整版」对照思维导图复盘（注：标有 ⭐ 的试点章节已支持 Cloze 2.0 四档翻卡自测）。</div>`;
@@ -6006,18 +6693,10 @@
 
     if (st.noteEdition === "coach") {
       document.body.style.overflow = st.mmFullscreen ? "hidden" : "";
-      renderMarkmapIntoSvg(
-        "cpa-markmap-svg",
-        transformMdForMarkmap(activeMd),
-        st.noteScope === "fullbook" ? 2 : 3,
-        Boolean(activeChPb)
-      );
+      renderMarkmapIntoSvg("cpa-markmap-svg", transformMdForMarkmap(activeMd), 2);
       document.getElementById("cpa-mm-card-toggle")?.addEventListener("click", () => {
         st.mmCardMode = !st.mmCardMode;
         renderCpaNotes();
-      });
-      document.getElementById("cpa-mm-expand-s2")?.addEventListener("click", () => {
-        if (window.__gteduMarkmap) expandMarkmapSection2(window.__gteduMarkmap);
       });
       document.getElementById("cpa-mm-expand-all")?.addEventListener("click", () => {
         if (window.__gteduMarkmap) setMarkmapFold(window.__gteduMarkmap, 0);
@@ -6030,6 +6709,51 @@
       });
       document.getElementById("cpa-mm-fullscreen")?.addEventListener("click", () => {
         toggleMarkmapFullscreen();
+      });
+
+      // Playbook card-level visual editor & YAML export bindings
+      body.querySelectorAll("[data-pb-edit-play]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          openPlaybookCardEditor(
+            btn.getAttribute("data-pb-ch"),
+            btn.getAttribute("data-pb-stage"),
+            btn.getAttribute("data-pb-edit-play")
+          );
+        });
+      });
+      body.querySelectorAll("[data-pb-add-stage]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          openPlaybookCardEditor(
+            btn.getAttribute("data-pb-ch"),
+            btn.getAttribute("data-pb-add-stage"),
+            null
+          );
+        });
+      });
+      document.getElementById("pb-export-yaml-btn")?.addEventListener("click", (ev) => {
+        const chId = ev.currentTarget.getAttribute("data-pb-ch");
+        const curPb = getEffectiveChapterPlaybook(chId);
+        if (!curPb) return;
+        const yamlStr = serializePlaybookToYaml(curPb);
+        const blob = new Blob([yamlStr], { type: "text/yaml;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${chId}.yaml`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(`⬇️ 已导出 ${chId}.yaml`, "success");
+      });
+      document.getElementById("pb-reset-custom-btn")?.addEventListener("click", (ev) => {
+        const chId = ev.currentTarget.getAttribute("data-pb-ch");
+        if (!chId) return;
+        if (!window.confirm(`确定恢复 ${chId} 为官方默认套路卡片吗？当前本机编辑将被清除。`)) return;
+        delete USER_DATA.cpaPlaybooksCustom[chId];
+        saveStorageMap(STORAGE_KEYS.cpaPlaybooksCustom, USER_DATA.cpaPlaybooksCustom);
+        syncUnifiedLocalData();
+        bumpUnsavedChanges();
+        renderCpaNotes();
+        showToast(`↺ 已恢复 ${chId} 默认套路卡片`);
       });
     } else {
       if (st.mmFullscreen) {
@@ -6106,7 +6830,7 @@
       syncUnifiedLocalData();
       bumpUnsavedChanges();
       if (st.noteEdition === "coach") {
-        renderMarkmapIntoSvg("cpa-markmap-svg", transformMdForMarkmap(val), st.noteScope === "fullbook" ? 2 : 3, Boolean(activeChPb));
+        renderMarkmapIntoSvg("cpa-markmap-svg", transformMdForMarkmap(val), 2);
       }
       showToast("💾 结构化笔记已保存到本地浏览器（可在右上角「个人数据」统一导出）");
     });
@@ -6383,52 +7107,18 @@
     });
   }
 
-  function _applySection2Unfold(root, s1FoldDepth = 2) {
-    if (!root) return;
-    function walk(node, depth, inSection2) {
-      if (!node) return;
-      const content = String(node.content || "");
-      const isS2 = inSection2 || (depth === 1 && /②|解题通法/.test(content));
-      node.payload = node.payload || {};
-      if (depth === 0) {
-        node.payload.fold = 0;
-      } else if (isS2) {
-        node.payload.fold = 0;
-      } else {
-        node.payload.fold = depth >= s1FoldDepth ? 1 : 0;
-      }
-      if (Array.isArray(node.children)) {
-        for (const ch of node.children) walk(ch, depth + 1, isS2);
-      }
-    }
-    walk(root, 0, false);
-  }
-
-  function expandMarkmapSection2(mm) {
-    if (!mm || !mm.state?.data) return;
-    _applySection2Unfold(mm.state.data, 2);
-    Promise.resolve(mm.renderData()).then(() => {
-      try {
-        mm.fit();
-      } catch (_) {}
-    });
-  }
-
-  function renderMarkmapIntoSvg(svgId, mdText, initialExpandLevel = 3, unfoldSection2 = false) {
+  function renderMarkmapIntoSvg(svgId, mdText, initialExpandLevel = 2) {
     const svgEl = document.getElementById(svgId);
     if (!svgEl) return;
     try {
       if (window.markmap && window.markmap.Transformer && window.markmap.Markmap) {
         const transformer = new window.markmap.Transformer();
         const { root } = transformer.transform(mdText || "");
-        if (unfoldSection2) {
-          _applySection2Unfold(root, 2);
-        }
         svgEl.innerHTML = "";
         window.__gteduMarkmap = window.markmap.Markmap.create(
           svgEl,
           {
-            initialExpandLevel: unfoldSection2 ? -1 : initialExpandLevel,
+            initialExpandLevel,
             autoFit: true,
             maxWidth: 460,
             spacingVertical: 10,
@@ -6732,6 +7422,7 @@
     const noteCount = Object.values(USER_DATA.questionNotes || {}).filter((v) => String(v).trim()).length;
     const ovCount = Object.keys(USER_DATA.cpaKpOverrides || {}).length;
     const customNoteCount = Object.keys(USER_DATA.cpaNotesCustom || {}).length;
+    const customPbCount = Object.keys(USER_DATA.cpaPlaybooksCustom || {}).length;
     const hintCount = Object.keys(USER_DATA.cpaHintLog || {}).length;
     const clozeCount = Object.keys(USER_DATA.cpaClozeSelf || {}).length;
     const annotCount = Object.keys(USER_DATA.cpaAnnotations || {}).length;
@@ -6739,9 +7430,9 @@
     statsEl.innerHTML = `
       <div class="data-stat-box"><div class="data-stat-num">${doneCount}</div><div class="data-stat-label">已标记题目/例题</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${noteCount}</div><div class="data-stat-label">题目感悟笔记</div></div>
-      <div class="data-stat-box"><div class="data-stat-num">${annotCount}</div><div class="data-stat-label">机考题干标注</div></div>
+      <div class="data-stat-box"><div class="data-stat-num">${annotCount}</div><div class="data-stat-label">主观题机考标注</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${ovCount}</div><div class="data-stat-label">微调归属知识点</div></div>
-      <div class="data-stat-box"><div class="data-stat-num">${customNoteCount}</div><div class="data-stat-label">已编辑结构化笔记</div></div>
+      <div class="data-stat-box"><div class="data-stat-num">${customNoteCount} / ${customPbCount}</div><div class="data-stat-label">结构化笔记 / 套路卡</div></div>
       <div class="data-stat-box"><div class="data-stat-num">${hintCount} / ${clozeCount}</div><div class="data-stat-label">提示轨迹 / 挖空自测</div></div>
     `;
     modal.classList.remove("hidden");
@@ -6774,39 +7465,27 @@
       if (!e.target.closest(".gtedu-combo")) {
         document.querySelectorAll(".gtedu-combo-pop").forEach((p) => p.classList.add("hidden"));
       }
-      const strikeBtn = e.target.closest("[data-toggle-strike]");
-      if (strikeBtn) {
-        const qid = strikeBtn.getAttribute("data-toggle-strike");
-        const opt = strikeBtn.getAttribute("data-opt");
-        if (qid && opt) toggleStruckOption(qid, opt);
-        hideCbtToolbar();
-        return;
-      }
-      const clearAnnotBtn = e.target.closest("[data-clear-annot]");
-      if (clearAnnotBtn) {
-        const qid = clearAnnotBtn.getAttribute("data-clear-annot");
-        if (qid) clearCpaAnnot(qid);
-        hideCbtToolbar();
-        return;
-      }
-      const markEl = e.target.closest("mark.cpa-cbt-mark");
+      const markEl = e.target.closest("mark.cpa-annot-hl");
       if (markEl) {
         const sel = window.getSelection ? window.getSelection() : null;
         if (!sel || sel.isCollapsed) {
-          const box = markEl.closest(".cpa-annot-box");
-          const qid = box?.getAttribute("data-annot-qid");
-          const reg = qid ? ANNOT_TEXT_REGISTRY.get(qid) : null;
-          const ms = Number(markEl.getAttribute("data-mark-start"));
-          const me = Number(markEl.getAttribute("data-mark-end"));
-          if (qid && reg && Number.isFinite(ms) && Number.isFinite(me) && me > ms) {
-            removeHighlightRange(qid, ms, me, reg.text);
-            hideCbtToolbar();
-            return;
-          }
+          hideAnnotAdder();
+          showAnnotViewerForMark(markEl);
+          return;
         }
       }
-      if (!e.target.closest("#cpa-cbt-toolbar") && !e.target.closest(".cpa-annot-box")) {
+      if (
+        !e.target.closest("#cpa-annot-adder") &&
+        !e.target.closest("#cpa-annot-editor") &&
+        !e.target.closest("#cpa-annot-viewer") &&
+        !e.target.closest(".cpa-annot-box")
+      ) {
         hideCbtToolbar();
+      } else if (
+        !e.target.closest("#cpa-annot-editor") &&
+        !e.target.closest("#cpa-annot-adder")
+      ) {
+        hideAnnotEditor();
       }
       const img = e.target.closest("img.q-img");
       if (img && img.getAttribute("src")) {
@@ -7115,15 +7794,55 @@
         else showToast("已是最后一页");
       });
     }
+    document.addEventListener("mouseover", (e) => {
+      const markEl = e.target && e.target.closest ? e.target.closest("mark.cpa-annot-hl") : null;
+      if (markEl && !_annotEditing) {
+        showAnnotViewerForMark(markEl);
+      }
+    });
+    document.addEventListener("mouseout", (e) => {
+      const markEl = e.target && e.target.closest ? e.target.closest("mark.cpa-annot-hl") : null;
+      if (markEl && _annotViewing) {
+        const rel = e.relatedTarget;
+        if (rel && rel.closest && (rel.closest("#cpa-annot-viewer") || rel.closest("mark.cpa-annot-hl") === markEl)) {
+          return;
+        }
+        _annotViewerHideTimer = setTimeout(hideAnnotViewer, 200);
+      }
+    });
     document.addEventListener("mouseup", (e) => {
-      if (e.target && e.target.closest && e.target.closest("#cpa-cbt-toolbar")) return;
+      if (
+        e.target &&
+        e.target.closest &&
+        (e.target.closest("#cpa-annot-adder") ||
+          e.target.closest("#cpa-annot-editor") ||
+          e.target.closest("#cpa-annot-viewer"))
+      ) {
+        return;
+      }
       setTimeout(maybeShowCbtToolbar, 10);
     });
     document.addEventListener("touchend", (e) => {
-      if (e.target && e.target.closest && e.target.closest("#cpa-cbt-toolbar")) return;
+      if (
+        e.target &&
+        e.target.closest &&
+        (e.target.closest("#cpa-annot-adder") ||
+          e.target.closest("#cpa-annot-editor") ||
+          e.target.closest("#cpa-annot-viewer"))
+      ) {
+        return;
+      }
       setTimeout(maybeShowCbtToolbar, 20);
     });
-    window.addEventListener("scroll", hideCbtToolbar, true);
+    window.addEventListener(
+      "scroll",
+      (e) => {
+        if (e.target && e.target.closest && e.target.closest("#cpa-annot-editor")) return;
+        hideAnnotAdder();
+        hideAnnotViewer();
+      },
+      true
+    );
 
     document.addEventListener("keydown", (e) => {
       const lb = document.getElementById("lightbox");
@@ -7164,7 +7883,8 @@
 
     document.getElementById("btn-export-unified")?.addEventListener("click", () => {
       const payload = {
-        version: 2,
+        version: 3,
+        app_version: DASHBOARD_VERSION,
         exported_at: new Date().toISOString(),
         progress: {
           gk: PROGRESS.gk,
@@ -7175,6 +7895,7 @@
         question_meta: USER_DATA.questionMeta,
         cpa_kp_overrides: USER_DATA.cpaKpOverrides,
         cpa_notes_custom: USER_DATA.cpaNotesCustom,
+        cpa_playbooks_custom: USER_DATA.cpaPlaybooksCustom,
         cpa_hint_log: USER_DATA.cpaHintLog,
         cpa_cloze_self: USER_DATA.cpaClozeSelf,
         cpa_annotations: USER_DATA.cpaAnnotations,
@@ -7272,6 +7993,12 @@
                 : parsed.cpa_notes_custom;
               saveStorageMap(STORAGE_KEYS.cpaNotesCustom, USER_DATA.cpaNotesCustom);
             }
+            if (parsed.cpa_playbooks_custom && typeof parsed.cpa_playbooks_custom === "object") {
+              USER_DATA.cpaPlaybooksCustom = isMerge
+                ? { ...USER_DATA.cpaPlaybooksCustom, ...parsed.cpa_playbooks_custom }
+                : parsed.cpa_playbooks_custom;
+              saveStorageMap(STORAGE_KEYS.cpaPlaybooksCustom, USER_DATA.cpaPlaybooksCustom);
+            }
             if (parsed.cpa_hint_log && typeof parsed.cpa_hint_log === "object") {
               if (isMerge) {
                 for (const [k, v] of Object.entries(parsed.cpa_hint_log)) {
@@ -7297,26 +8024,46 @@
               if (isMerge) {
                 for (const [k, v] of Object.entries(parsed.cpa_annotations)) {
                   if (!v || typeof v !== "object") continue;
-                  const cur = getCpaAnnot(k);
-                  const incHl = Array.isArray(v.highlights) ? v.highlights : [];
-                  const incSt = Array.isArray(v.struckOptions)
-                    ? v.struckOptions
-                    : Array.isArray(v.struck_options)
-                      ? v.struck_options
+                  const curRaw = USER_DATA.cpaAnnotations[k] || {};
+                  const curList = Array.isArray(curRaw.marks)
+                    ? curRaw.marks
+                    : Array.isArray(curRaw.highlights)
+                      ? curRaw.highlights
+                      : [];
+                  const incList = Array.isArray(v.marks)
+                    ? v.marks
+                    : Array.isArray(v.highlights)
+                      ? v.highlights
                       : [];
                   const seenKeys = new Set();
-                  const mergedHl = [];
-                  for (const h of [...cur.highlights, ...incHl]) {
-                    const hk = typeof h === "string" ? `s:${h}` : `r:${h?.start}-${h?.end}`;
-                    if (!seenKeys.has(hk)) {
-                      seenKeys.add(hk);
-                      mergedHl.push(h);
+                  const mergedMarks = [];
+                  for (const h of [...curList, ...incList]) {
+                    if (typeof h === "string" && h.trim()) {
+                      const hk = `s:${h.trim()}`;
+                      if (!seenKeys.has(hk)) {
+                        seenKeys.add(hk);
+                        mergedMarks.push({ id: _genMarkId(), text: h.trim(), note: "" });
+                      }
+                    } else if (h && typeof h === "object") {
+                      const hk =
+                        Number.isFinite(Number(h.start)) && Number.isFinite(Number(h.end))
+                          ? `r:${h.start}-${h.end}`
+                          : `t:${h.text || ""}`;
+                      if (!seenKeys.has(hk)) {
+                        seenKeys.add(hk);
+                        mergedMarks.push({
+                          id: String(h.id || _genMarkId()),
+                          ...(Number.isFinite(Number(h.start)) ? { start: Number(h.start) } : {}),
+                          ...(Number.isFinite(Number(h.end)) ? { end: Number(h.end) } : {}),
+                          text: String(h.text || ""),
+                          note: String(h.note || ""),
+                        });
+                      }
                     }
                   }
-                  USER_DATA.cpaAnnotations[k] = {
-                    highlights: mergedHl,
-                    struckOptions: Array.from(new Set([...cur.struckOptions, ...incSt])).sort(),
-                  };
+                  if (mergedMarks.length) {
+                    USER_DATA.cpaAnnotations[k] = { marks: mergedMarks };
+                  }
                 }
               } else {
                 USER_DATA.cpaAnnotations = parsed.cpa_annotations;
@@ -7346,6 +8093,7 @@
       USER_DATA.questionMeta = {};
       USER_DATA.cpaKpOverrides = {};
       USER_DATA.cpaNotesCustom = {};
+      USER_DATA.cpaPlaybooksCustom = {};
       USER_DATA.cpaHintLog = {};
       USER_DATA.cpaClozeSelf = {};
       USER_DATA.cpaAnnotations = {};
@@ -7357,6 +8105,7 @@
       saveStorageMap(STORAGE_KEYS.questionMeta, {});
       saveStorageMap(STORAGE_KEYS.kpOverrides, {});
       saveStorageMap(STORAGE_KEYS.cpaNotesCustom, {});
+      saveStorageMap(STORAGE_KEYS.cpaPlaybooksCustom, {});
       saveStorageMap(STORAGE_KEYS.cpaHintLog, {});
       saveStorageMap(STORAGE_KEYS.cpaClozeSelf, {});
       saveStorageMap(STORAGE_KEYS.cpaAnnotations, {});
