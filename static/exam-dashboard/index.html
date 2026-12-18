@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>GT EDU · 科学应试真题看板 v3.0 (Exam Dashboard)</title>
+    <title>GT EDU · 科学应试真题看板 V3 (Exam Dashboard)</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎯</text></svg>" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
@@ -17,7 +17,7 @@
         <div class="brand">
           <span class="brand-icon" aria-hidden="true">🎯</span>
           <div>
-            <h1>GT EDU · 科学应试真题看板 <span class="brand-version-badge">v3.0</span></h1>
+            <h1>GT EDU · 科学应试真题看板 <span class="brand-version-badge">V3</span></h1>
             <p class="brand-couplet">Exam Dashboard ｜ 逢难不避躬身解，遇事求真着力行</p>
             <p class="brand-sub" id="subject-caption">正在初始化双科目结构化数据...</p>
           </div>
@@ -132,6 +132,20 @@
             </div>
           </aside>
         </div>
+      </div>
+    </div>
+
+    <!-- 官方近5年真题考点全景地图全屏弹窗 -->
+    <div id="exam-map-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exam-map-modal-title">
+      <div class="modal-card modal-fullscreen">
+        <div class="modal-header">
+          <div>
+            <h2 id="exam-map-modal-title">🗺️ 官方近5年真题考点全景地图（2019–2023）</h2>
+            <p class="modal-sub">按章节、近5年考频与关键词快速定位高频考点，点击任意年份题号可直接在上方弹窗精览原题。</p>
+          </div>
+          <button type="button" class="modal-close" data-close-modal="exam-map-modal" aria-label="关闭">✕</button>
+        </div>
+        <div class="modal-body exam-map-modal-body" id="exam-map-modal-body"></div>
       </div>
     </div>
 

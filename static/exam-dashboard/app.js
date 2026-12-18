@@ -8,7 +8,8 @@
         ? "https://pub-20723960b1b2450c8623c91922a0f622.r2.dev/"
         : "https://progress-website.pages.dev/r2/";
 
-  const DASHBOARD_VERSION = "3.0";
+  const DASHBOARD_VERSION = "3.2";
+  const DISPLAY_VERSION = "V3";
 
   const STORAGE_KEYS = {
     gk: "gtedu_gk_progress",
@@ -168,11 +169,13 @@
     cpa: {
       tab: "dash",
       dash: {
+        scope: "recent6",
         yrMin: 2019,
-        yrMax: 2023,
+        yrMax: 2024,
+        standardsFilter: "all",
         qtypes: ["单选", "多选", "计算分析", "综合"],
         abils: ["1级-了解", "2级-理解应用", "3级-综合实务"],
-        metric: "分值占比（按小问分拆·总分500）",
+        metric: "分值占比（按小问分拆）",
         dL1: null,
         dL2: null,
         dL3: null,
@@ -188,8 +191,10 @@
         l2: "ALL",
         l3: "ALL",
         includeCross: true,
+        scope: "recent6",
         yrMin: 2019,
-        yrMax: 2023,
+        yrMax: 2024,
+        standardsFilter: "all",
         qtypes: ["单选", "多选", "计算分析", "综合"],
         sort: "时间：最新优先",
         seed: 202,
@@ -224,6 +229,8 @@
       clozeTier: "standard",
       clozeFilter: "all",
       examMapSort: { col: "chapter", dir: "asc" },
+      examMapExpanded: false,
+      examMapModal: { chapter: "ALL", minFreq: 0, kw: "" },
       hintUi: {},
     },
   };
@@ -3857,12 +3864,116 @@
     });
   }
 
+  const CPA_STANDARDS_FILTER_OPTIONS = [
+    { key: "all", label: "全部口径" },
+    { key: "compliant", label: "仅看符合现行准则" },
+    { key: "non_compliant", label: "仅看与现行准则不符" },
+  ];
+
+  function getCpaYearBounds() {
+    const qs = (DATA.cpaData && DATA.cpaData.questions) || [];
+    const yrSet = new Set();
+    for (const q of qs) {
+      const y = Number(q.year);
+      if (Number.isFinite(y) && y > 2000) yrSet.add(y);
+    }
+    if (!yrSet.size) {
+      return { minYear: 2019, maxYear: 2024, years: [2019, 2020, 2021, 2022, 2023, 2024] };
+    }
+    const sorted = Array.from(yrSet).sort((a, b) => a - b);
+    const minYear = sorted[0];
+    const maxYear = sorted[sorted.length - 1];
+    const years = [];
+    for (let y = minYear; y <= maxYear; y++) years.push(y);
+    return { minYear, maxYear, years };
+  }
+
+  function getCpaScopePresetOptions() {
+    const { minYear, maxYear } = getCpaYearBounds();
+    return [
+      { key: "recent6", label: "近6年（2019–2024 · 默认）" },
+      { key: "all", label: `全部已入库（${minYear}–${maxYear}）` },
+      { key: "official5", label: "仅官方核心5套（2019–2023）" },
+      { key: "legacy", label: "早期老真题（2013–2018）" },
+    ];
+  }
+
+  function resolveCpaScopeRange(scopeKey) {
+    const { minYear, maxYear } = getCpaYearBounds();
+    if (scopeKey === "all") {
+      return { scope: "all", yrMin: minYear, yrMax: maxYear };
+    }
+    if (scopeKey === "official5") {
+      return { scope: "official5", yrMin: 2019, yrMax: Math.min(maxYear, 2023) };
+    }
+    if (scopeKey === "legacy") {
+      return { scope: "legacy", yrMin: Math.min(minYear, 2013), yrMax: 2018 };
+    }
+    const rMin = Math.max(minYear, 2019);
+    const rMax = Math.min(maxYear, 2024);
+    return {
+      scope: "recent6",
+      yrMin: rMin <= rMax ? rMin : minYear,
+      yrMax: rMin <= rMax ? rMax : maxYear,
+    };
+  }
+
+  function matchesCpaScopeAndStandards(q, scope, yrMin, yrMax, standardsFilter) {
+    if (q.year < yrMin || q.year > yrMax) return false;
+    if (scope === "official5" && q.is_official_core === false) return false;
+    if (standardsFilter === "compliant" && q.compliant_current === false) return false;
+    if (standardsFilter === "non_compliant" && q.compliant_current !== false) return false;
+    return true;
+  }
+
+  function resolveCpaStandardsStatus(q) {
+    if (!q) return "current";
+    if (q.standards_status) return String(q.standards_status);
+    const adapted = Boolean(q.adapted_2020);
+    const nonCompliant = q.compliant_current === false;
+    if (adapted && nonCompliant) return "adapted_2020_non_compliant";
+    if (nonCompliant) return "non_compliant";
+    if (adapted) return "adapted_2020_compliant";
+    return "current";
+  }
+
+  function renderCpaBatchBadgeHtml(q) {
+    if (!q) return "";
+    if (q.is_official_core !== false) {
+      return `<span class="cpa-batch-badge cpa-batch-official">官方底本</span>`;
+    }
+    const lbl = q.set_label || q.source_label || "增补真题";
+    return `<span class="cpa-batch-badge cpa-batch-supp">${esc(lbl)}</span>`;
+  }
+
+  function renderCpaStandardsBannerHtml(q) {
+    const st = resolveCpaStandardsStatus(q);
+    if (st === "current") return "";
+    const note = String((q && q.standards_note) || "").trim();
+    if (st === "adapted_2020_compliant") {
+      return `<div class="cpa-std-strip"><span class="cpa-std-pill cpa-std-pill-info">ℹ️ 已按2020年新准则适配 · 符合现行准则</span></div>`;
+    }
+    if (st === "non_compliant") {
+      return `<div class="cpa-std-banner cpa-std-warn"><span class="cpa-std-pill cpa-std-pill-warn">⚠️ 与现行准则不符${note ? "：" : ""}</span>${note ? `<span class="cpa-std-note">${esc(note)}</span>` : ""}</div>`;
+    }
+    if (st === "adapted_2020_non_compliant") {
+      return `<div class="cpa-std-banner cpa-std-warn"><div class="cpa-std-badges"><span class="cpa-std-pill cpa-std-pill-info">ℹ️ 曾按2020年准则适配</span><span class="cpa-std-pill cpa-std-pill-warn">⚠️ 与现行准则不符${note ? "：" : ""}</span></div>${note ? `<span class="cpa-std-note">${esc(note)}</span>` : ""}</div>`;
+    }
+    return "";
+  }
+
   function formatCpaTitle(q, includeTags) {
     const subTag = q.is_sub_question ? `·第(${q.sub_no})问` : "";
     const ptsTag =
       `${fmtNum(q.points, 1)}分` +
       (q.is_sub_question && q.parent_points ? ` / 母题${fmtNum(q.parent_points, 1)}分` : "");
-    const base = `${q.year}年 ${q.qtype}第${q.sec_qno}题${subTag}（${ptsTag}）`;
+    const rawSet = q.is_official_core === false && q.set_label ? String(q.set_label).trim() : "";
+    const yearTag = rawSet
+      ? rawSet.startsWith(`${q.year}年`)
+        ? rawSet
+        : `${q.year}年(${rawSet})`
+      : `${q.year}年`;
+    const base = `${yearTag} ${q.qtype}第${q.sec_qno}题${subTag}（${ptsTag}）`;
     if (includeTags) {
       return `${base} ｜ [${q.l2_short || q.l2_id} → ${q.l3_name || q.l3_id}]`;
     }
@@ -3966,7 +4077,7 @@
   function cpaCardExtrasHtml(q, tmaps, parentMap, viewMode = "stu") {
     const u = tmaps.l2[q.l2_id] || {};
     const anPages = q.analysis_pages || [];
-    const anImgs = q.analysis_imgs || [];
+    const anImgs = (q.analysis_imgs || []).filter(Boolean);
     const anRange = anPages.length
       ? anPages.length > 1
         ? `p.${anPages[0]}–${anPages[anPages.length - 1]}`
@@ -4025,7 +4136,7 @@
             <div class="tb-browser-slot"><div class="q-meta">展开后可按页码翻看《真题详解》原页...</div></div>
           </div>
         </details>`
-      : `<div class="inner-fold"><summary>📖 暂无《真题详解》页码</summary></div>`;
+      : `<div class="inner-fold-empty">📖 本题暂无《真题详解》原页扫描图</div>`;
 
     const tbFoldHtml = `
       <details class="inner-fold" data-tb-browser data-kp-tb-details="${esc(q.question_id)}" data-tb-start="${tbStartUse}" data-tb-end="${tbEndUse}" data-tb-ch-start="${startP}" data-tb-ch-end="${endP}" data-tb-exact="${esc(tbRangeTxt)}" data-tb-name="${esc(u.name || "")}">
@@ -4194,6 +4305,10 @@
   function syncCpaSharedFilters(patch) {
     const d = STATE.cpa.dash;
     const p = STATE.cpa.prac;
+    if (patch.scope !== undefined) {
+      d.scope = patch.scope;
+      p.scope = patch.scope;
+    }
     if (patch.yrMin !== undefined) {
       d.yrMin = patch.yrMin;
       p.yrMin = patch.yrMin;
@@ -4201,6 +4316,10 @@
     if (patch.yrMax !== undefined) {
       d.yrMax = patch.yrMax;
       p.yrMax = patch.yrMax;
+    }
+    if (patch.standardsFilter !== undefined) {
+      d.standardsFilter = patch.standardsFilter;
+      p.standardsFilter = patch.standardsFilter;
     }
     if (patch.qtypes !== undefined) {
       d.qtypes = patch.qtypes.slice();
@@ -4214,9 +4333,12 @@
     const d = STATE.cpa.dash;
     const p = STATE.cpa.prac;
     const tb = STATE.cpa.tb;
+    const defRange = resolveCpaScopeRange("recent6");
     d.dL1 = d.dL2 = d.dL3 = null;
-    d.yrMin = 2019;
-    d.yrMax = 2023;
+    d.scope = defRange.scope;
+    d.yrMin = defRange.yrMin;
+    d.yrMax = defRange.yrMax;
+    d.standardsFilter = "all";
     d.qtypes = ["单选", "多选", "计算分析", "综合"];
     d.abils = ["1级-了解", "2级-理解应用", "3级-综合实务"];
     d.page = 1;
@@ -4224,8 +4346,10 @@
     p.l1 = "ALL";
     p.l2 = "ALL";
     p.l3 = "ALL";
-    p.yrMin = 2019;
-    p.yrMax = 2023;
+    p.scope = defRange.scope;
+    p.yrMin = defRange.yrMin;
+    p.yrMax = defRange.yrMax;
+    p.standardsFilter = "all";
     p.qtypes = ["单选", "多选", "计算分析", "综合"];
     p.statusFilter = "all";
     p.expTitle = "";
@@ -4300,13 +4424,13 @@
     const abSet = new Set(d.abils);
     const dfF = dfAll.filter(
       (q) =>
-        q.year >= d.yrMin &&
-        q.year <= d.yrMax &&
+        matchesCpaScopeAndStandards(q, d.scope, d.yrMin, d.yrMax, d.standardsFilter) &&
         qtSet.has(q.qtype) &&
         abSet.has(q.ability_level)
     );
 
-    const years = [2019, 2020, 2021, 2022, 2023];
+    const { years } = getCpaYearBounds();
+    const scopePresets = getCpaScopePresetOptions();
     const laws = (DATA.cpaData.meta.exam_laws_summary || []).join(" ｜ ");
 
     let html = `
@@ -4314,6 +4438,20 @@
         <summary>🎛️ 筛选条件与考情规律总览</summary>
         <div class="filter-body">
           <div class="filter-grid">
+            <div class="field-group" style="grid-column: span 2;">
+              <span class="field-label">真题范围预设</span>
+              <div class="chip-group">
+                ${scopePresets
+                  .map((sp) => `<button type="button" class="chip chip-sm ${d.scope === sp.key ? "active" : ""}" data-cpa-dscope="${esc(sp.key)}">${esc(sp.label)}</button>`)
+                  .join("")}
+              </div>
+            </div>
+            <div class="field-group">
+              <span class="field-label">现行准则口径</span>
+              <select id="cpa-d-standards">
+                ${CPA_STANDARDS_FILTER_OPTIONS.map((op) => `<option value="${esc(op.key)}" ${d.standardsFilter === op.key ? "selected" : ""}>${esc(op.label)}</option>`).join("")}
+              </select>
+            </div>
             <div class="field-group">
               <span class="field-label">真题年份</span>
               <div class="range-pair">
@@ -4322,6 +4460,8 @@
                 <select id="cpa-d-yrmax">${years.map((y) => `<option value="${y}" ${d.yrMax === y ? "selected" : ""}>${y}</option>`).join("")}</select>
               </div>
             </div>
+          </div>
+          <div class="filter-grid">
             <div class="field-group">
               <span class="field-label">题型筛选</span>
               <div class="chip-group">
@@ -4341,7 +4481,7 @@
             <div class="field-group">
               <span class="field-label">统计口径</span>
               <select id="cpa-d-metric">
-                ${["分值占比（按小问分拆·总分500）", "考点项数量占比"]
+                ${["分值占比（按小问分拆）", "考点项数量占比"]
                   .map((m) => `<option value="${esc(m)}" ${d.metric === m ? "selected" : ""}>${esc(m)}</option>`)
                   .join("")}
               </select>
@@ -4513,7 +4653,7 @@
       ${anchorHtml}
 
       <div class="card">
-        <h3 style="margin:0 0 12px;font-size:16px;">📈 ${esc(crumbs[crumbs.length - 1].label)} —— 五年考频趋势与题型分布</h3>
+        <h3 style="margin:0 0 12px;font-size:16px;">📈 ${esc(crumbs[crumbs.length - 1].label)} —— ${d.yrMin}–${d.yrMax} 年考频趋势与题型分布</h3>
         <div class="trend-grid" style="margin-bottom:0;">
           <div id="cpa-trend-chart" class="chart-box-sm"></div>
           <div id="cpa-heatmap-chart" class="chart-box-sm"></div>
@@ -4538,8 +4678,12 @@
             .map(
               (q) => `
               <details class="q-expander">
-                <summary>${esc(formatCpaTitle(q, true))}</summary>
+                <summary>
+                  <span>${esc(formatCpaTitle(q, true))}</span>
+                  ${renderCpaBatchBadgeHtml(q)}
+                </summary>
                 <div class="q-expander-inner">
+                  ${renderCpaStandardsBannerHtml(q)}
                   ${renderAnnotatableCpaStemHtml(q.question_id, q.stem, q.qtype)}
                   ${cpaCardExtrasHtml(q, tmaps, parentMap)}
                 </div>
@@ -4588,7 +4732,7 @@
       trYrs,
       trYrs.map((y) => Number(yrAgg.get(y).pts.toFixed(1))),
       trYrs.map((y) => yrAgg.get(y).cnt),
-      "2019–2023 年考频与分值变化",
+      `${d.yrMin}–${d.yrMax} 年考频与分值变化`,
       "当卷累计分值",
       "命中考点项数",
       "分值",
@@ -4623,19 +4767,33 @@
       return Array.from(s);
     };
 
+    document.querySelectorAll("[data-cpa-dscope]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const range = resolveCpaScopeRange(b.getAttribute("data-cpa-dscope"));
+        syncCpaSharedFilters(range);
+        rerender();
+      })
+    );
+    const stdEl = document.getElementById("cpa-d-standards");
+    if (stdEl) {
+      stdEl.addEventListener("change", () => {
+        syncCpaSharedFilters({ standardsFilter: stdEl.value });
+        rerender();
+      });
+    }
     const y1 = document.getElementById("cpa-d-yrmin");
     const y2 = document.getElementById("cpa-d-yrmax");
     if (y1 && y2) {
       y1.addEventListener("change", () => {
         const mn = Number(y1.value);
         const mx = mn > d.yrMax ? mn : d.yrMax;
-        syncCpaSharedFilters({ yrMin: mn, yrMax: mx });
+        syncCpaSharedFilters({ scope: "custom", yrMin: mn, yrMax: mx });
         rerender();
       });
       y2.addEventListener("change", () => {
         const mx = Number(y2.value);
         const mn = mx < d.yrMin ? mx : d.yrMin;
-        syncCpaSharedFilters({ yrMin: mn, yrMax: mx });
+        syncCpaSharedFilters({ scope: "custom", yrMin: mn, yrMax: mx });
         rerender();
       });
     }
@@ -4704,6 +4862,13 @@
         rerender();
       })
     );
+    document.getElementById("btn-cpa-map-fullscreen")?.addEventListener("click", () => {
+      openCpaExamMapModal();
+    });
+    document.getElementById("btn-cpa-map-expand")?.addEventListener("click", () => {
+      STATE.cpa.examMapExpanded = !STATE.cpa.examMapExpanded;
+      rerender();
+    });
     document.querySelectorAll("[data-cpa-drill]").forEach((tr) =>
       tr.addEventListener("click", () => {
         const cid = tr.getAttribute("data-cpa-drill");
@@ -4773,7 +4938,7 @@
     const dfSrc = p.gran === "sub" ? dfSub : dfParent;
     const qtSet = new Set(p.qtypes);
     const matched = dfSrc.filter((q) => {
-      if (q.year < p.yrMin || q.year > p.yrMax) return false;
+      if (!matchesCpaScopeAndStandards(q, p.scope, p.yrMin, p.yrMax, p.standardsFilter)) return false;
       if (!qtSet.has(q.qtype)) return false;
       if (p.l3 !== "ALL") return q.l3_id === p.l3;
       if (p.l2 !== "ALL") {
@@ -4803,11 +4968,12 @@
     const defaultExpTitle = `CPA会计专项：${scopeName}`;
     if (!p.expTitle) p.expTitle = defaultExpTitle;
 
-    const years = [2019, 2020, 2021, 2022, 2023];
+    const { years } = getCpaYearBounds();
+    const scopePresets = getCpaScopePresetOptions();
 
     let html = `
       <p style="margin:0 0 12px;color:var(--text-muted);font-size:14px;">
-        按 <strong>2026考纲 × 官方考试分析细粒度考点 × 教材30章</strong> 把五年真题集中起来做专项突破与随机组卷。
+        按 <strong>2026考纲 × 官方考试分析细粒度考点 × 教材30章</strong> 把历年真题集中起来做专项突破与随机组卷。
       </p>
       <details class="filter-box" open>
         <summary>🔍 集中练习筛选器（当前命中 ${sortedAll.length} 项）</summary>
@@ -4816,8 +4982,8 @@
             <div class="field-group" style="grid-column: span 2;">
               <span class="field-label">练习粒度（小问模式直击单考点，大题模式还原整道综合真题）</span>
               <div class="chip-group">
-                <button type="button" class="chip ${p.gran === "sub" ? "active" : ""}" data-cpa-pgran="sub">🎯 按细分小问精准刷题（203项·单考点直击）</button>
-                <button type="button" class="chip ${p.gran === "parent" ? "active" : ""}" data-cpa-pgran="parent">📑 按完整大题套练（139题·模拟考场综合）</button>
+                <button type="button" class="chip ${p.gran === "sub" ? "active" : ""}" data-cpa-pgran="sub">🎯 按细分小问精准刷题（${dfSub.length}项·单考点直击）</button>
+                <button type="button" class="chip ${p.gran === "parent" ? "active" : ""}" data-cpa-pgran="parent">📑 按完整大题套练（${dfParent.length}题·模拟考场综合）</button>
               </div>
             </div>
             <div class="field-group" style="grid-column: span 2;">
@@ -4825,6 +4991,31 @@
               <div class="chip-group">
                 <button type="button" class="chip ${p.mode === "stu" ? "active" : ""}" data-cpa-pmode="stu">🧑‍🎓 刷题模式</button>
                 <button type="button" class="chip ${p.mode === "coach" ? "active" : ""}" data-cpa-pmode="coach">🧑‍🏫 教师/组卷模式</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="filter-grid">
+            <div class="field-group" style="grid-column: span 2;">
+              <span class="field-label">真题范围预设</span>
+              <div class="chip-group">
+                ${scopePresets
+                  .map((sp) => `<button type="button" class="chip chip-sm ${p.scope === sp.key ? "active" : ""}" data-cpa-pscope="${esc(sp.key)}">${esc(sp.label)}</button>`)
+                  .join("")}
+              </div>
+            </div>
+            <div class="field-group">
+              <span class="field-label">现行准则口径</span>
+              <select id="cpa-p-standards">
+                ${CPA_STANDARDS_FILTER_OPTIONS.map((op) => `<option value="${esc(op.key)}" ${p.standardsFilter === op.key ? "selected" : ""}>${esc(op.label)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field-group">
+              <span class="field-label">年份</span>
+              <div class="range-pair">
+                <select id="cpa-p-yrmin">${years.map((y) => `<option value="${y}" ${p.yrMin === y ? "selected" : ""}>${y}</option>`).join("")}</select>
+                <span>至</span>
+                <select id="cpa-p-yrmax">${years.map((y) => `<option value="${y}" ${p.yrMax === y ? "selected" : ""}>${y}</option>`).join("")}</select>
               </div>
             </div>
           </div>
@@ -4861,14 +5052,6 @@
           </div>
 
           <div class="filter-grid">
-            <div class="field-group">
-              <span class="field-label">年份</span>
-              <div class="range-pair">
-                <select id="cpa-p-yrmin">${years.map((y) => `<option value="${y}" ${p.yrMin === y ? "selected" : ""}>${y}</option>`).join("")}</select>
-                <span>至</span>
-                <select id="cpa-p-yrmax">${years.map((y) => `<option value="${y}" ${p.yrMax === y ? "selected" : ""}>${y}</option>`).join("")}</select>
-              </div>
-            </div>
             <div class="field-group">
               <span class="field-label">题型</span>
               <div class="chip-group">
@@ -4954,7 +5137,8 @@
 
         return `
           <div class="q-card" data-cpa-qid="${esc(q.question_id)}">
-            <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(hdr)}</span></div>
+            <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(hdr)}</span> ${renderCpaBatchBadgeHtml(q)}</div>
+            ${renderCpaStandardsBannerHtml(q)}
             ${renderAnnotatableCpaStemHtml(q.question_id, q.stem, q.qtype)}
             ${bodyBlock}
             ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
@@ -5012,16 +5196,27 @@
         p.seed = Math.floor(Math.random() * 99999) + 1;
         rerender();
       });
+    document.querySelectorAll("[data-cpa-pscope]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const range = resolveCpaScopeRange(b.getAttribute("data-cpa-pscope"));
+        syncCpaSharedFilters(range);
+        rerender();
+      })
+    );
+    bindVal("cpa-p-standards", (el) => {
+      syncCpaSharedFilters({ standardsFilter: el.value });
+      rerender();
+    });
     bindVal("cpa-p-yrmin", (el) => {
       const mn = Number(el.value);
       const mx = mn > p.yrMax ? mn : p.yrMax;
-      syncCpaSharedFilters({ yrMin: mn, yrMax: mx });
+      syncCpaSharedFilters({ scope: "custom", yrMin: mn, yrMax: mx });
       rerender();
     });
     bindVal("cpa-p-yrmax", (el) => {
       const mx = Number(el.value);
       const mn = mx < p.yrMin ? mx : p.yrMin;
-      syncCpaSharedFilters({ yrMin: mn, yrMax: mx });
+      syncCpaSharedFilters({ scope: "custom", yrMin: mn, yrMax: mx });
       rerender();
     });
     document.querySelectorAll("[data-cpa-pqt]").forEach((b) =>
@@ -5568,7 +5763,7 @@
       triggerPrintSheet(`
         <div class="print-header">
           <h2>${esc(title)}</h2>
-          <p>GT EDU 科学应试 v${DASHBOARD_VERSION} · CPA《会计》2026官方教材例题专项练习（共 ${picked.length} 例 · 原书高清截图排版 · 在打印弹窗选择「另存为 PDF」）</p>
+          <p>GT EDU 科学应试 ${DISPLAY_VERSION} · CPA《会计》2026官方教材例题专项练习（共 ${picked.length} 例 · 原书高清截图排版 · 在打印弹窗选择「另存为 PDF」）</p>
         </div>
         ${itemsHtml}
       `);
@@ -5744,6 +5939,11 @@
       DATA.cpaExamMap = cpaExamMap;
       DATA.cpaNotes = cpaNotes;
       DATA.cpaPlaybooks = cpaPlaybooks;
+      const initRange = resolveCpaScopeRange(STATE.cpa.dash.scope || "recent6");
+      STATE.cpa.dash.yrMin = initRange.yrMin;
+      STATE.cpa.dash.yrMax = initRange.yrMax;
+      STATE.cpa.prac.yrMin = initRange.yrMin;
+      STATE.cpa.prac.yrMax = initRange.yrMax;
     }
     LOADED_SUBJECTS[subj] = true;
     if (lb) lb.hidden = true;
@@ -5829,23 +6029,9 @@
     } catch (_) {}
   }
 
-  function buildCpaExamMapSectionHtml() {
-    const em = DATA.cpaExamMap;
-    if (!em || !Array.isArray(em.rows) || !em.rows.length) return "";
-    const years = ["2019", "2020", "2021", "2022", "2023"];
-    const kw = (STATE.cpa.examMapFilter || "").trim().toLowerCase();
-    const filteredRows = kw
-      ? em.rows.filter(
-          (r) =>
-            (r.chapter_name || "").toLowerCase().includes(kw) ||
-            (r.topic || "").toLowerCase().includes(kw) ||
-            (r.chapter_id || "").toLowerCase().includes(kw)
-        )
-      : em.rows.slice();
-
-    if (!STATE.cpa.examMapSort) STATE.cpa.examMapSort = { col: "chapter", dir: "asc" };
-    const ms = STATE.cpa.examMapSort;
-    const rows = filteredRows
+  function getSortedCpaExamMapRows(rawRows, sortState) {
+    const ms = sortState || { col: "chapter", dir: "asc" };
+    return (rawRows || [])
       .map((r, origIdx) => ({ r, origIdx }))
       .sort((a, b) => {
         const ra = a.r;
@@ -5872,27 +6058,24 @@
         return ms.dir === "asc" ? cmp : -cmp;
       })
       .map((x) => x.r);
+  }
 
+  function buildCpaExamMapTableHtml(rows, sortState, sortAttr) {
+    const years = ["2019", "2020", "2021", "2022", "2023"];
     return `
-      <details class="inner-fold" style="margin-bottom:14px;" open>
-        <summary>🗺️ 官方《五年真题详解》考点地图（共 ${em.rows.length} 条 · 点击表头排序，点击任意年份题号直接弹窗看题）</summary>
-        <div class="inner-fold-body">
-          <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
-            <input type="text" id="cpa-map-filter" class="gb-input" style="max-width:320px;" value="${esc(STATE.cpa.examMapFilter || "")}" placeholder="按章节或知识点关键词筛选考点地图..." />
-            <span class="muted">当前显示 ${rows.length} / ${em.rows.length} 行</span>
-          </div>
-          <div class="cpa-exam-map-wrap" style="max-height:360px;overflow-y:auto;">
-            <table class="cpa-exam-map-table">
-              <thead>
-                <tr>
-                  ${renderSortTh("章节", "chapter", ms, "data-cpa-mapsort", "", "min-width:130px;")}
-                  ${renderSortTh("考点主题", "topic", ms, "data-cpa-mapsort", "", "min-width:160px;")}
-                  ${renderSortTh("5年频次", "freq_5y", ms, "data-cpa-mapsort")}
-                  ${years.map((y) => renderSortTh(y, `y${y}`, ms, "data-cpa-mapsort", "", "min-width:120px;")).join("")}
-                </tr>
-              </thead>
-              <tbody>
-                ${rows
+      <table class="cpa-exam-map-table">
+        <thead>
+          <tr>
+            ${renderSortTh("章节", "chapter", sortState, sortAttr, "", "min-width:130px;")}
+            ${renderSortTh("考点主题", "topic", sortState, sortAttr, "", "min-width:160px;")}
+            ${renderSortTh("5年频次", "freq_5y", sortState, sortAttr)}
+            ${years.map((y) => renderSortTh(y, `y${y}`, sortState, sortAttr, "", "min-width:120px;")).join("")}
+          </tr>
+        </thead>
+        <tbody>
+          ${
+            rows.length
+              ? rows
                   .map(
                     (r) => `
                   <tr>
@@ -5913,13 +6096,191 @@
                       .join("")}
                   </tr>`
                   )
-                  .join("")}
-              </tbody>
-            </table>
+                  .join("")
+              : `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px;">当前筛选条件下无匹配考点。</td></tr>`
+          }
+        </tbody>
+      </table>
+    `;
+  }
+
+  function buildCpaExamMapSectionHtml() {
+    const em = DATA.cpaExamMap;
+    if (!em || !Array.isArray(em.rows) || !em.rows.length) return "";
+    const kw = (STATE.cpa.examMapFilter || "").trim().toLowerCase();
+    const filteredRows = kw
+      ? em.rows.filter(
+          (r) =>
+            (r.chapter_name || "").toLowerCase().includes(kw) ||
+            (r.topic || "").toLowerCase().includes(kw) ||
+            (r.chapter_id || "").toLowerCase().includes(kw)
+        )
+      : em.rows.slice();
+
+    if (!STATE.cpa.examMapSort) STATE.cpa.examMapSort = { col: "chapter", dir: "asc" };
+    const ms = STATE.cpa.examMapSort;
+    const rows = getSortedCpaExamMapRows(filteredRows, ms);
+    const isExpanded = Boolean(STATE.cpa.examMapExpanded);
+
+    return `
+      <details class="inner-fold" style="margin-bottom:14px;" open>
+        <summary>🗺️ 官方《五年真题详解》考点地图（2019–2023 · 共 ${em.rows.length} 条 · 点击表头排序，点击任意年份题号直接弹窗看题）</summary>
+        <div class="inner-fold-body">
+          <div style="display:flex;gap:10px;align-items:center;justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;">
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;flex:1;min-width:240px;">
+              <input type="text" id="cpa-map-filter" class="gb-input" style="max-width:320px;" value="${esc(STATE.cpa.examMapFilter || "")}" placeholder="按章节或知识点关键词筛选考点地图..." />
+              <span class="muted">当前显示 ${rows.length} / ${em.rows.length} 行</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-cpa-map-expand">${isExpanded ? "↕ 收起紧凑高度" : "↕ 展开完整高度"}</button>
+              <button type="button" class="btn btn-sm btn-primary" id="btn-cpa-map-fullscreen">⛶ 全屏全景地图</button>
+            </div>
+          </div>
+          <div class="cpa-exam-map-wrap${isExpanded ? " expanded" : ""}">
+            ${buildCpaExamMapTableHtml(rows, ms, "data-cpa-mapsort")}
           </div>
         </div>
       </details>
     `;
+  }
+
+  function openCpaExamMapModal() {
+    const modal = document.getElementById("exam-map-modal");
+    if (!modal || !DATA.cpaExamMap || !Array.isArray(DATA.cpaExamMap.rows)) return;
+    if (!STATE.cpa.examMapModal) {
+      STATE.cpa.examMapModal = { chapter: "ALL", minFreq: 0, kw: "" };
+    }
+    if (!STATE.cpa.examMapModal.kw && STATE.cpa.examMapFilter) {
+      STATE.cpa.examMapModal.kw = STATE.cpa.examMapFilter;
+    }
+    renderCpaExamMapModalBody();
+    modal.classList.remove("hidden");
+  }
+
+  function renderCpaExamMapModalBody() {
+    const bodyEl = document.getElementById("exam-map-modal-body");
+    const em = DATA.cpaExamMap;
+    if (!bodyEl || !em || !Array.isArray(em.rows)) return;
+
+    if (!STATE.cpa.examMapModal) STATE.cpa.examMapModal = { chapter: "ALL", minFreq: 0, kw: "" };
+    if (!STATE.cpa.examMapSort) STATE.cpa.examMapSort = { col: "chapter", dir: "asc" };
+    const st = STATE.cpa.examMapModal;
+
+    const chMap = new Map();
+    for (const r of em.rows) {
+      const cid = r.chapter_id || "";
+      if (!cid || chMap.has(cid)) continue;
+      chMap.set(cid, {
+        id: cid,
+        name: r.chapter_name || "",
+        num: parseChapterNum(cid, r.chapter_name),
+      });
+    }
+    const chapters = Array.from(chMap.values()).sort(
+      (a, b) => a.num - b.num || compareNaturalId(a.id, b.id)
+    );
+
+    const getFilteredModalRows = () => {
+      const kw = (st.kw || "").trim().toLowerCase();
+      const minF = Number(st.minFreq || 0);
+      const filtered = em.rows.filter((r) => {
+        if (st.chapter !== "ALL" && r.chapter_id !== st.chapter) return false;
+        if (Number(r.freq_5y || 0) < minF) return false;
+        if (kw) {
+          const hit =
+            (r.chapter_name || "").toLowerCase().includes(kw) ||
+            (r.topic || "").toLowerCase().includes(kw) ||
+            (r.chapter_id || "").toLowerCase().includes(kw);
+          if (!hit) return false;
+        }
+        return true;
+      });
+      return getSortedCpaExamMapRows(filtered, STATE.cpa.examMapSort);
+    };
+
+    const renderTableOnly = () => {
+      const rows = getFilteredModalRows();
+      const host = bodyEl.querySelector("#cpa-map-modal-table-host");
+      const cntEl = bodyEl.querySelector("#cpa-map-modal-count");
+      if (cntEl) cntEl.textContent = `当前显示 ${rows.length} / ${em.rows.length} 行`;
+      if (host) {
+        host.innerHTML = buildCpaExamMapTableHtml(rows, STATE.cpa.examMapSort, "data-cpa-mapmodal-sort");
+        host.querySelectorAll("[data-cpa-mapmodal-sort]").forEach((th) => {
+          th.addEventListener("click", () => {
+            const col = th.getAttribute("data-cpa-mapmodal-sort");
+            toggleTableSort(STATE.cpa.examMapSort, col, col === "chapter" || col === "topic" ? "asc" : "desc");
+            renderTableOnly();
+          });
+        });
+      }
+    };
+
+    bodyEl.innerHTML = `
+      <div class="exam-map-modal-controls">
+        <label class="exam-map-modal-control-group">
+          <span>章节</span>
+          <select id="cpa-map-modal-ch" style="min-width:200px;">
+            <option value="ALL">全部章节（${chapters.length}章）</option>
+            ${chapters
+              .map(
+                (c) =>
+                  `<option value="${esc(c.id)}" ${st.chapter === c.id ? "selected" : ""}>${esc(c.id)} ${esc(c.name)}</option>`
+              )
+              .join("")}
+          </select>
+        </label>
+        <label class="exam-map-modal-control-group">
+          <span>最低5年考频</span>
+          <input type="range" id="cpa-map-modal-minfreq" min="0" max="5" step="1" value="${Number(st.minFreq || 0)}" style="width:120px;" />
+          <strong id="cpa-map-modal-minfreq-val" style="min-width:44px;color:var(--primary);">≥ ${Number(st.minFreq || 0)} 次</strong>
+        </label>
+        <label class="exam-map-modal-control-group" style="flex:1;min-width:220px;">
+          <span>关键词</span>
+          <input type="text" id="cpa-map-modal-kw" class="gb-input" style="flex:1;min-width:180px;" value="${esc(st.kw || "")}" placeholder="搜索章节、考点主题..." />
+        </label>
+        <button type="button" class="btn btn-sm btn-ghost" id="cpa-map-modal-reset">↺ 重置</button>
+        <span class="muted" id="cpa-map-modal-count" style="margin-left:auto;font-size:12.5px;"></span>
+      </div>
+      <div class="exam-map-modal-table-wrap" id="cpa-map-modal-table-host"></div>
+    `;
+
+    enhanceSearchableSelects(bodyEl);
+    renderTableOnly();
+
+    const chEl = bodyEl.querySelector("#cpa-map-modal-ch");
+    const freqEl = bodyEl.querySelector("#cpa-map-modal-minfreq");
+    const freqValEl = bodyEl.querySelector("#cpa-map-modal-minfreq-val");
+    const kwEl = bodyEl.querySelector("#cpa-map-modal-kw");
+    const resetEl = bodyEl.querySelector("#cpa-map-modal-reset");
+
+    if (chEl) {
+      chEl.addEventListener("change", () => {
+        st.chapter = chEl.value;
+        renderTableOnly();
+      });
+    }
+    if (freqEl) {
+      freqEl.addEventListener("input", () => {
+        st.minFreq = Number(freqEl.value) || 0;
+        if (freqValEl) freqValEl.textContent = `≥ ${st.minFreq} 次`;
+        renderTableOnly();
+      });
+    }
+    if (kwEl) {
+      kwEl.addEventListener("input", () => {
+        st.kw = kwEl.value;
+        renderTableOnly();
+      });
+    }
+    if (resetEl) {
+      resetEl.addEventListener("click", () => {
+        st.chapter = "ALL";
+        st.minFreq = 0;
+        st.kw = "";
+        STATE.cpa.examMapSort = { col: "chapter", dir: "asc" };
+        renderCpaExamMapModalBody();
+      });
+    }
   }
 
   const PB_VALID_SIDES = ["借", "贷", "借或贷", "贷或借", "差额", "差额借或贷"];
@@ -7273,6 +7634,7 @@
   function jumpToCpaPracticeQuestion(qid) {
     if (!DATA.cpaData || !qid) return;
     document.getElementById("question-modal")?.classList.add("hidden");
+    document.getElementById("exam-map-modal")?.classList.add("hidden");
 
     const tmaps = buildCpaMaps();
     const dfAll = enrichCpaList(DATA.cpaData.questions || [], tmaps);
@@ -7299,11 +7661,15 @@
     const nextYrMin = Math.min(p.yrMin, targetQ.year);
     const nextYrMax = Math.max(p.yrMax, targetQ.year);
     const nextQtypes = p.qtypes.includes(targetQ.qtype) ? p.qtypes : [...p.qtypes, targetQ.qtype];
-    syncCpaSharedFilters({ yrMin: nextYrMin, yrMax: nextYrMax, qtypes: nextQtypes });
+    const nextScope = p.scope === "official5" && targetQ.is_official_core === false ? "all" : (nextYrMin !== p.yrMin || nextYrMax !== p.yrMax ? "custom" : p.scope);
+    let nextStd = p.standardsFilter || "all";
+    if (nextStd === "compliant" && targetQ.compliant_current === false) nextStd = "all";
+    if (nextStd === "non_compliant" && targetQ.compliant_current !== false) nextStd = "all";
+    syncCpaSharedFilters({ scope: nextScope, yrMin: nextYrMin, yrMax: nextYrMax, standardsFilter: nextStd, qtypes: nextQtypes });
 
     const qtSet = new Set(p.qtypes);
     const filtered = dfAll.filter((q) => {
-      if (q.year < p.yrMin || q.year > p.yrMax || !qtSet.has(q.qtype)) return false;
+      if (!matchesCpaScopeAndStandards(q, p.scope, p.yrMin, p.yrMax, p.standardsFilter) || !qtSet.has(q.qtype)) return false;
       if (p.l1 !== "ALL" && q.l1_id !== p.l1) return false;
       if (p.l2 !== "ALL" && !(q.l2_id === p.l2 || (p.includeCross && (q.cross_chapters || []).includes(p.l2)))) return false;
       if (p.l3 !== "ALL" && q.l3_id !== p.l3) return false;
@@ -7381,9 +7747,10 @@
           return `
             <div class="q-card" data-cpa-qid="${esc(q.question_id)}" style="margin-bottom:14px;">
               <div class="q-header" style="justify-content:space-between;">
-                <div>${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span></div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span> ${renderCpaBatchBadgeHtml(q)}</div>
                 <button type="button" class="btn btn-sm btn-ghost" data-fullscreen-qid="${esc(q.question_id)}">⛶ 全屏定位至分层分类</button>
               </div>
+              ${renderCpaStandardsBannerHtml(q)}
               ${renderAnnotatableCpaStemHtml(q.question_id, q.stem, q.qtype)}
               ${bodyHtml}
               ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
@@ -7506,6 +7873,7 @@
       if (jumpNotesBtn) {
         const chId = jumpNotesBtn.getAttribute("data-jump-notes-ch");
         document.getElementById("question-modal")?.classList.add("hidden");
+        document.getElementById("exam-map-modal")?.classList.add("hidden");
         STATE.subject = "cpa";
         STATE.cpa.tab = "notes";
         STATE.cpa.noteScope = chId;
@@ -7855,6 +8223,11 @@
         }
         if (lbOpen) {
           closeLightbox();
+          return;
+        }
+        const qModal = document.getElementById("question-modal");
+        if (qModal && !qModal.classList.contains("hidden")) {
+          qModal.classList.add("hidden");
           return;
         }
         document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
