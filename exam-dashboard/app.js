@@ -175,6 +175,7 @@
         standardsFilter: "all",
         qtypes: ["单选", "多选", "计算分析", "综合"],
         abils: ["1级-了解", "2级-理解应用", "3级-综合实务"],
+        statMode: "primary",
         metric: "分值占比（按小问分拆）",
         dL1: null,
         dL2: null,
@@ -190,7 +191,10 @@
         l1: "ALL",
         l2: "ALL",
         l3: "ALL",
-        includeCross: true,
+        ch: "ALL",
+        sec: "ALL",
+        kp: "ALL",
+        includeCross: false,
         scope: "recent6",
         yrMin: 2019,
         yrMax: 2024,
@@ -216,6 +220,7 @@
         sort: "教材顺序",
         seed: 303,
         expandAll: false,
+        includeCross: false,
         statusFilter: "all",
         page: 1,
         expCount: 15,
@@ -224,6 +229,8 @@
         expMeta: true,
       },
       qmodalStuMode: true,
+      modalIncludeCross: false,
+      simCrossByQid: {},
       mmCardMode: true,
       mmFullscreen: false,
       clozeTier: "standard",
@@ -1362,9 +1369,40 @@
         ? pl.traps.filter(Boolean)
         : [];
     const freqTag = pl.freq_tag || "";
+    const freqStats = pl.freq_stats && typeof pl.freq_stats === "object" ? pl.freq_stats : null;
     const qids = (pl.evidence && Array.isArray(pl.evidence.questions) && pl.evidence.questions) || [];
+    const primaryQids = Array.isArray(pl.primary_qids)
+      ? pl.primary_qids.filter(Boolean)
+      : pl.evidence && Array.isArray(pl.evidence.primary_questions)
+        ? pl.evidence.primary_questions.filter(Boolean)
+        : null;
     const guideQuestions = Array.isArray(pl.guide_questions) ? pl.guide_questions.filter(Boolean) : [];
-    return { id, title, trigger, steps, entries, pitfalls, freqTag, qids, guideQuestions, raw: pl };
+    return { id, title, trigger, steps, entries, pitfalls, freqTag, freqStats, qids, primaryQids, guideQuestions, raw: pl };
+  }
+
+  function renderPlayFreqBadgeHtml(np) {
+    if (!np) return "";
+    const fs = np.freqStats;
+    const tag = np.freqTag || "";
+    if (!tag && !fs) return "";
+    let tip = "";
+    if (fs) {
+      const parts = [];
+      if (fs.primary_5y != null || fs.primary_10y != null) {
+        parts.push(`主考点口径：5年${fs.primary_5y ?? "—"}考 / 10年${fs.primary_10y ?? "—"}考`);
+      }
+      if (fs.all_5y != null || fs.all_10y != null) {
+        parts.push(`全命中口径：5年${fs.all_5y ?? "—"}考 / 10年${fs.all_10y ?? "—"}考`);
+      }
+      if (parts.length) tip = parts.join(" ｜ ");
+    }
+    const label = tag || (fs ? `5年${fs.all_5y ?? fs.primary_5y ?? 0}考 · 10年${fs.all_10y ?? fs.primary_10y ?? 0}考` : "");
+    const titleAttr = tip ? ` title="${esc(tip)}"` : "";
+    const subTag =
+      fs && fs.primary_10y != null && fs.all_10y != null && fs.all_10y !== fs.primary_10y
+        ? `<span class="playbook-freq-sub" title="${esc(tip)}">主${fs.primary_5y ?? 0}/${fs.primary_10y} · 全${fs.all_5y ?? 0}/${fs.all_10y}</span>`
+        : "";
+    return `<span class="playbook-freq-badge"${titleAttr}>${esc(label)}</span>${subTag}`;
   }
 
   function getEffectiveChapterPlaybook(chId) {
@@ -1479,9 +1517,11 @@
     const priKid = q.primary_kp_id || kpIds[0] || "";
     const kpInfo = treeKps[priKid] || {};
     const uinfo = (tmaps && tmaps.l2 && tmaps.l2[q.l2_id]) || {};
-    const coordPath = [kpInfo.chapter_name || uinfo.name, kpInfo.section_title, kpInfo.kp_title || q.kp_title]
-      .filter(Boolean)
-      .join(" › ");
+    const coordPath =
+      formatKpDisplayPath(priKid ? { ...kpInfo, kp_id: priKid } : kpInfo) ||
+      [kpInfo.chapter_name || uinfo.name, kpInfo.section_title, kpInfo.kp_title || q.kp_title]
+        .filter(Boolean)
+        .join(" › ");
     const l4Titles = (kpInfo.l4_l5_outline || [])
       .map((d) => (d && d.title ? String(d.title) : ""))
       .filter(Boolean)
@@ -3837,13 +3877,29 @@
       const ov = USER_DATA.cpaKpOverrides[q.question_id];
       let l2Id = q.l2_id;
       let l3Id = q.l3_id;
-      let kpIds = q.kp_ids;
-      let primaryKpId = q.primary_kp_id;
+      let kpIds = Array.isArray(q.kp_ids) ? q.kp_ids.slice() : q.primary_kp_id ? [q.primary_kp_id] : [];
+      let primaryKpId = q.primary_kp_id || kpIds[0] || "";
+      let chapterId = q.chapter_id || l2Id;
+      let sectionId = q.section_id || "";
+      let sectionTitle = q.section_title || "";
+      let primaryKpTitle = q.primary_kp_title || "";
       if (ov && Array.isArray(ov.kp_ids) && ov.kp_ids.length) {
-        kpIds = ov.kp_ids;
+        kpIds = ov.kp_ids.slice();
         primaryKpId = ov.kp_ids[0];
         const t = treeKps[primaryKpId];
-        if (t && t.chapter_id) l2Id = t.chapter_id;
+        if (t && t.chapter_id) {
+          l2Id = t.chapter_id;
+          chapterId = t.chapter_id;
+        }
+        if (t && t.section_id) sectionId = t.section_id;
+        if (t && t.section_title) sectionTitle = t.section_title;
+        if (t && (t.title || t.kp_title)) primaryKpTitle = t.title || t.kp_title;
+      } else if (primaryKpId && treeKps[primaryKpId]) {
+        const t = treeKps[primaryKpId];
+        if (!chapterId && t.chapter_id) chapterId = t.chapter_id;
+        if (!sectionId && t.section_id) sectionId = t.section_id;
+        if (!sectionTitle && t.section_title) sectionTitle = t.section_title;
+        if (!primaryKpTitle && (t.title || t.kp_title)) primaryKpTitle = t.title || t.kp_title;
       }
       const l2Info = tmaps.l2[l2Id] || { name: l2Id, l1_id: q.l1_id };
       const l1Id = l2Info.l1_id || q.l1_id;
@@ -3853,6 +3909,10 @@
         l1_id: l1Id,
         l2_id: l2Id,
         l3_id: l3Id,
+        chapter_id: chapterId,
+        section_id: sectionId,
+        section_title: sectionTitle,
+        primary_kp_title: primaryKpTitle,
         kp_ids: kpIds,
         primary_kp_id: primaryKpId,
         l1_name: l1Info.name,
@@ -3862,6 +3922,97 @@
         ability_level: l3Info.ability_level || q.ability_level || "3级-综合实务",
       });
     });
+  }
+
+  function hasCpaTextbookTree() {
+    return Boolean(DATA.cpaTree && Array.isArray(DATA.cpaTree.chapters) && DATA.cpaTree.chapters.length);
+  }
+
+  function getCpaTreeChaptersSorted() {
+    if (!hasCpaTextbookTree()) return [];
+    return DATA.cpaTree.chapters
+      .slice()
+      .sort(
+        (a, b) =>
+          (Number(a.chapter_no) || parseChapterNum(a.chapter_id, a.title)) -
+            (Number(b.chapter_no) || parseChapterNum(b.chapter_id, b.title)) ||
+          compareNaturalId(a.chapter_id, b.chapter_id)
+      );
+  }
+
+  function matchesCpaTreeFilter(q, ch, sec, kp, includeCross) {
+    const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
+    const priKp = q.primary_kp_id || "";
+    const allKps = Array.isArray(q.kp_ids) ? q.kp_ids : priKp ? [priKp] : [];
+    const priSec = q.section_id || (priKp && treeKps[priKp] ? treeKps[priKp].section_id : "") || "";
+    const priCh = q.chapter_id || q.l2_id || (priKp && treeKps[priKp] ? treeKps[priKp].chapter_id : "") || "";
+
+    if (kp && kp !== "ALL") {
+      if (!includeCross) return priKp === kp;
+      return priKp === kp || allKps.includes(kp);
+    }
+    if (sec && sec !== "ALL") {
+      if (!includeCross) return priSec === sec;
+      if (priSec === sec) return true;
+      return allKps.some((kid) => treeKps[kid] && treeKps[kid].section_id === sec);
+    }
+    if (ch && ch !== "ALL") {
+      if (!includeCross) return priCh === ch;
+      if (priCh === ch) return true;
+      if ((q.cross_chapters || []).includes(ch)) return true;
+      return allKps.some((kid) => treeKps[kid] && treeKps[kid].chapter_id === ch);
+    }
+    return true;
+  }
+
+  function explodeCpaForFreq(dfF, tmaps) {
+    const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
+    const out = [];
+    for (const q of dfF) {
+      const rawKps = Array.isArray(q.kp_ids) && q.kp_ids.length ? q.kp_ids : q.primary_kp_id ? [q.primary_kp_id] : [];
+      const uniqKps = [];
+      const seen = new Set();
+      for (const k of rawKps) {
+        if (k && !seen.has(k)) {
+          seen.add(k);
+          uniqKps.push(k);
+        }
+      }
+      const priKid = q.primary_kp_id || uniqKps[0] || "";
+      if (!uniqKps.length) {
+        out.push(
+          Object.assign({}, q, {
+            _hit_kp_id: priKid || q.l3_id || "",
+            _hit_kp_name: formatKpDisplayPath(priKid) || q.l3_name || q.l3_id || "",
+            _hit_role: "主考点",
+          })
+        );
+        continue;
+      }
+      for (const kid of uniqKps) {
+        const kpInfo = treeKps[kid] || {};
+        const chId = kpInfo.chapter_id || q.l2_id;
+        const l2Info = tmaps.l2[chId] || { name: chId, l1_id: q.l1_id };
+        const l1Id = l2Info.l1_id || kpInfo.block_id || q.l1_id;
+        const l1Info = tmaps.l1[l1Id] || { name: l1Id };
+        const isPri = kid === priKid;
+        out.push(
+          Object.assign({}, q, {
+            l1_id: l1Id,
+            l1_name: l1Info.name,
+            l2_id: chId,
+            l2_name: `${chId} ${l2Info.name}`,
+            l2_short: l2Info.name,
+            l3_id: kid,
+            l3_name: kpInfo.title || kpInfo.kp_title || formatKpDisplayPath(kid) || kid,
+            _hit_kp_id: kid,
+            _hit_kp_name: formatKpDisplayPath(kpInfo.kp_id ? kpInfo : kid) || kid,
+            _hit_role: isPri ? "主考点" : "综合/跨章联动",
+          })
+        );
+      }
+    }
+    return out;
   }
 
   const CPA_STANDARDS_FILTER_OPTIONS = [
@@ -3951,7 +4102,7 @@
     if (st === "current") return "";
     const note = String((q && q.standards_note) || "").trim();
     if (st === "adapted_2020_compliant") {
-      return `<div class="cpa-std-strip"><span class="cpa-std-pill cpa-std-pill-info">ℹ️ 已按2020年新准则适配 · 符合现行准则</span></div>`;
+      return `<div class="cpa-std-strip"><span class="cpa-std-pill cpa-std-pill-info">ℹ️ 已按2020年准则适配，符合现行准则。</span></div>`;
     }
     if (st === "non_compliant") {
       return `<div class="cpa-std-banner cpa-std-warn"><span class="cpa-std-pill cpa-std-pill-warn">⚠️ 与现行准则不符${note ? "：" : ""}</span>${note ? `<span class="cpa-std-note">${esc(note)}</span>` : ""}</div>`;
@@ -3963,10 +4114,11 @@
   }
 
   function formatCpaTitle(q, includeTags) {
-    const subTag = q.is_sub_question ? `·第(${q.sub_no})问` : "";
+    const isMultiSub = Boolean(q.is_sub_question) && Number(q.sub_total) !== 1;
+    const subTag = isMultiSub ? `·第(${q.sub_no})问` : "";
     const ptsTag =
       `${fmtNum(q.points, 1)}分` +
-      (q.is_sub_question && q.parent_points ? ` / 母题${fmtNum(q.parent_points, 1)}分` : "");
+      (isMultiSub && q.parent_points ? ` / 母题${fmtNum(q.parent_points, 1)}分` : "");
     const rawSet = q.is_official_core === false && q.set_label ? String(q.set_label).trim() : "";
     const yearTag = rawSet
       ? rawSet.startsWith(`${q.year}年`)
@@ -3975,9 +4127,65 @@
       : `${q.year}年`;
     const base = `${yearTag} ${q.qtype}第${q.sec_qno}题${subTag}（${ptsTag}）`;
     if (includeTags) {
-      return `${base} ｜ [${q.l2_short || q.l2_id} → ${q.l3_name || q.l3_id}]`;
+      const kps = Array.isArray(q.knowledge_points) ? q.knowledge_points : [];
+      const priKp =
+        (q.primary_kp_id && kps.find((k) => k.kp_id === q.primary_kp_id)) ||
+        kps[0] ||
+        (q.primary_kp_id ? { kp_id: q.primary_kp_id } : null);
+      const kpLabel = priKp ? formatKpDisplayPath(priKp) : "";
+      const tagTxt = kpLabel || `${q.l2_short || q.l2_id} → ${q.l3_name || q.l3_id}`;
+      return `${base} ｜ [${tagTxt}]`;
     }
     return base;
+  }
+
+  function _stripChPrefix(chId, chName) {
+    let name = String(chName || "").trim();
+    if (!name) return "";
+    if (chId) {
+      const reId = new RegExp(`^${chId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*`);
+      name = name.replace(reId, "").trim();
+    }
+    name = name.replace(/^第[零〇一二两三四五六七八九十百\d]+章\s*/, "").trim();
+    return name;
+  }
+
+  function formatKpDisplayPath(kp) {
+    if (!kp) return "";
+    const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
+    const kid = typeof kp === "string" ? kp : kp.kp_id || "";
+    const t = (kid && treeKps[kid]) || {};
+    const obj = typeof kp === "string" ? t : kp;
+
+    const chId = String(obj.chapter_id || t.chapter_id || "").trim();
+    const rawChName = obj.chapter_name || t.chapter_name || "";
+    const taxChName =
+      !rawChName && chId && DATA.cpaTax && Array.isArray(DATA.cpaTax.l2_units)
+        ? (DATA.cpaTax.l2_units.find((u) => u.id === chId) || {}).name || ""
+        : "";
+    const chTitle = _stripChPrefix(chId, rawChName || taxChName);
+    const chPart = chId ? (chTitle ? `${chId} ${chTitle}` : chId) : chTitle;
+
+    const secPart = String(obj.section_title || t.section_title || "").trim();
+    const kpTitle = String(obj.kp_title || obj.title || t.title || t.kp_title || "").trim();
+
+    if (chPart && secPart && kpTitle) {
+      return `${chPart} › ${secPart} › ${kpTitle}`;
+    }
+    if (chPart && kpTitle) {
+      return `${chPart} › ${kpTitle}`;
+    }
+
+    const rawPath = String(obj.short_path || obj.full_path || t.full_path || t.short_path || "").trim();
+    if (rawPath) {
+      if (chPart && /^CH\d+\s+第[零〇一二两三四五六七八九十百\d]+节\s*›/.test(rawPath)) {
+        const parts = rawPath.split(/\s*›\s*/);
+        const tail = parts.slice(1).join(" › ");
+        return [chPart, secPart || parts[0].replace(/^CH\d+\s+/, ""), tail].filter(Boolean).join(" › ");
+      }
+      return rawPath;
+    }
+    return kid || "";
   }
 
   function getEffectiveCpaKps(q) {
@@ -3986,16 +4194,23 @@
     if (ov && Array.isArray(ov.kp_ids) && ov.kp_ids.length) {
       return ov.kp_ids.map((id, idx) => {
         const base = (q.knowledge_points || []).find((k) => k.kp_id === id);
-        if (base) return { ...base, role: idx === 0 ? "主考点" : "综合考点" };
+        if (base) {
+          return {
+            ...base,
+            role: idx === 0 ? "主考点" : "综合考点",
+            short_path: formatKpDisplayPath(base),
+          };
+        }
         const t = treeKps[id] || {};
         return {
           kp_id: id,
           role: idx === 0 ? "主考点" : "综合考点",
           chapter_id: t.chapter_id || q.chapter_id,
           chapter_name: t.chapter_name || q.chapter_name,
+          section_id: t.section_id || "",
           section_title: t.section_title || "",
           kp_title: t.title || t.kp_title || id,
-          short_path: t.short_path || t.full_path || `${t.chapter_name || t.chapter_id || ""} ${t.title || t.kp_title || id}`,
+          short_path: formatKpDisplayPath({ ...t, kp_id: id }),
           textbook_exact_pages: t.textbook_pages || (t.start_page ? [t.start_page, t.end_page || t.start_page] : q.textbook_exact_pages || []),
           textbook_excerpts: [],
           similar_questions: q.similar_questions || [],
@@ -4003,34 +4218,98 @@
       });
     }
     if (Array.isArray(q.knowledge_points) && q.knowledge_points.length) {
-      return q.knowledge_points;
+      return q.knowledge_points.map((kp) => ({
+        ...kp,
+        short_path: formatKpDisplayPath(kp),
+      }));
     }
-    return [
-      {
-        kp_id: q.primary_kp_id || q.l3_id || "",
-        role: "主考点",
-        short_path: q.primary_kp_path || `${q.chapter_id} › ${q.l3_id}`,
-        textbook_exact_pages: q.textbook_exact_pages || [],
-        textbook_excerpts: q.textbook_excerpts || [],
-        similar_questions: q.similar_questions || [],
-      },
-    ];
+    const fallbackKp = {
+      kp_id: q.primary_kp_id || q.l3_id || "",
+      role: "主考点",
+      chapter_id: q.chapter_id || q.l2_id || "",
+      chapter_name: q.chapter_name || "",
+      section_title: q.section_title || "",
+      kp_title: q.primary_kp_title || "",
+      short_path: q.primary_kp_path || `${q.chapter_id} › ${q.l3_id}`,
+      textbook_exact_pages: q.textbook_exact_pages || [],
+      textbook_excerpts: q.textbook_excerpts || [],
+      similar_questions: q.similar_questions || [],
+    };
+    fallbackKp.short_path = formatKpDisplayPath(fallbackKp);
+    return [fallbackKp];
   }
 
-  function buildSimilarListHtml(simList) {
-    if (!simList || !simList.length) {
+  let _cpaQIndexCache = { srcRef: null, map: {} };
+  function getCpaRawQuestionMap() {
+    const src = (DATA.cpaData && DATA.cpaData.questions) || [];
+    if (_cpaQIndexCache.srcRef === src) return _cpaQIndexCache.map;
+    const m = {};
+    for (const q of src) m[q.question_id] = q;
+    _cpaQIndexCache = { srcRef: src, map: m };
+    return m;
+  }
+
+  function resolveSimRole(s, activeKp, qMap) {
+    if (s && s.role) {
+      return String(s.role).includes("主") ? "primary" : "cross";
+    }
+    const targetQ = qMap && s && s.qid ? qMap[s.qid] : null;
+    if (targetQ && activeKp && activeKp.kp_id && targetQ.primary_kp_id) {
+      return targetQ.primary_kp_id === activeKp.kp_id ? "primary" : "cross";
+    }
+    return "unknown";
+  }
+
+  function filterSimListForMode(simList, activeKp, includeCross) {
+    const list = Array.isArray(simList) ? simList : [];
+    const qMap = getCpaRawQuestionMap();
+    const annotated = list.map((s) => ({ item: s, role: resolveSimRole(s, activeKp, qMap) }));
+    const priOnly = annotated.filter((x) => x.role === "primary" || x.role === "unknown");
+    const shown = includeCross ? annotated : priOnly;
+    return { annotated, priOnly, shown };
+  }
+
+  function buildSimilarListHtml(simList, activeKp = null, includeCross = false, qid = "") {
+    const allList = Array.isArray(simList) ? simList : [];
+    if (!allList.length) {
       return `<div class="q-meta">当前知识点暂无关联的相似真题。</div>`;
     }
-    return simList
-      .map((s) => {
+    const { annotated, priOnly, shown } = filterSimListForMode(allList, activeKp, includeCross);
+    const hasToggle = Boolean(qid) && annotated.length > 0;
+    const toggleHtml = hasToggle
+      ? `
+        <div class="chip-group" style="margin-bottom:8px;">
+          <button type="button" class="chip chip-sm ${!includeCross ? "active" : ""}" data-sim-cross-qid="${esc(qid)}" data-sim-cross="0">🎯 只看主考点（${priOnly.length}）</button>
+          <button type="button" class="chip chip-sm ${includeCross ? "active" : ""}" data-sim-cross-qid="${esc(qid)}" data-sim-cross="1">🔗 含综合与跨章联动（${annotated.length}）</button>
+        </div>
+      `
+      : "";
+    if (!shown.length) {
+      return `
+        ${toggleHtml}
+        <div class="q-meta">
+          当前知识点暂无「主考点」直接命中的相似真题。
+          ${hasToggle ? `<button type="button" class="btn btn-sm btn-ghost" data-sim-cross-qid="${esc(qid)}" data-sim-cross="1" style="margin-left:6px;">切换含综合与跨章联动（${annotated.length}题）</button>` : ""}
+        </div>
+      `;
+    }
+    const rowsHtml = shown
+      .map(({ item: s, role }) => {
         const isExplicit = s.source === "真题详解提及";
         const badgeCls = isExplicit ? "sim-badge sim-badge-explicit" : "sim-badge sim-badge-freq";
+        const roleBadge =
+          role === "primary"
+            ? `<span class="sim-role-badge sim-role-pri">主考点</span>`
+            : role === "cross"
+              ? `<span class="sim-role-badge sim-role-cross">综合联动</span>`
+              : "";
         const lbl = s.label || s.qid;
         return `
           <div class="sim-list-row">
             <div class="sim-list-info">
               <div class="sim-list-top">
                 <strong>${esc(lbl)}</strong>
+                ${roleBadge}
                 ${s.source ? `<span class="${badgeCls}">${esc(s.source)}</span>` : ""}
               </div>
               ${s.reason ? `<span class="sim-reason">${esc(s.reason)}</span>` : ""}
@@ -4040,14 +4319,11 @@
         `;
       })
       .join("");
+    return `${toggleHtml}${rowsHtml}`;
   }
 
   function formatKpOptionLabel(k) {
-    if (k.full_path) return k.full_path;
-    const ch = k.chapter_name || k.chapter_id || "";
-    const sec = k.section_title || "";
-    const title = k.title || k.kp_title || k.kp_id || "";
-    return [ch, sec, title].filter(Boolean).join(" › ");
+    return formatKpDisplayPath(k);
   }
 
   function buildKpSelectOptionsHtml(selectedId) {
@@ -4087,7 +4363,7 @@
     const endP = u.textbook_end_page || startP;
 
     let parentBlock = "";
-    if (q.is_sub_question && q.parent_question_id && parentMap[q.parent_question_id]) {
+    if (q.is_sub_question && Number(q.sub_total) !== 1 && q.parent_question_id && parentMap[q.parent_question_id]) {
       const pq = parentMap[q.parent_question_id];
       parentBlock = `
         <details class="inner-fold" style="margin-bottom:8px;">
@@ -4107,6 +4383,11 @@
     const tbEndUse = kpExactPages.length ? kpExactPages[kpExactPages.length - 1] : endP;
     const excerpts = (activeKp.textbook_excerpts && activeKp.textbook_excerpts.length ? activeKp.textbook_excerpts : q.textbook_excerpts || []).slice(0, 3);
     const simList = activeKp.similar_questions && activeKp.similar_questions.length ? activeKp.similar_questions : q.similar_questions || [];
+    const simIncludeCross = Boolean(STATE.cpa.simCrossByQid && STATE.cpa.simCrossByQid[q.question_id]);
+    const simCounts = filterSimListForMode(simList, activeKp, simIncludeCross);
+    const simSumLabel = !simIncludeCross && simCounts.annotated.length > simCounts.shown.length
+      ? `${simCounts.shown.length}/${simCounts.annotated.length}题`
+      : `${simCounts.shown.length}题`;
 
     let kpSelectorHtml = `
       <div class="cpa-kp-bar">
@@ -4115,7 +4396,7 @@
           ${kps
             .map(
               (kp, idx) =>
-                `<option value="${idx}">[${esc(kp.role || (idx === 0 ? "主考点" : "综合考点"))}] ${esc(kp.short_path || kp.kp_title || kp.kp_id)}</option>`
+                `<option value="${idx}">[${esc(kp.role || (idx === 0 ? "主考点" : "综合考点"))}] ${esc(formatKpDisplayPath(kp))}</option>`
             )
             .join("")}
         </select>
@@ -4136,7 +4417,7 @@
             <div class="tb-browser-slot"><div class="q-meta">展开后可按页码翻看《真题详解》原页...</div></div>
           </div>
         </details>`
-      : `<div class="inner-fold-empty">📖 本题暂无《真题详解》原页扫描图</div>`;
+      : "";
 
     const tbFoldHtml = `
       <details class="inner-fold" data-tb-browser data-kp-tb-details="${esc(q.question_id)}" data-tb-start="${tbStartUse}" data-tb-end="${tbEndUse}" data-tb-ch-start="${startP}" data-tb-ch-end="${endP}" data-tb-exact="${esc(tbRangeTxt)}" data-tb-name="${esc(u.name || "")}">
@@ -4156,9 +4437,9 @@
 
     const simFoldHtml = `
       <details class="inner-fold" data-kp-sim-box="${esc(q.question_id)}">
-        <summary data-kp-sim-summary="${esc(q.question_id)}">🔗 相似真题跳转（${simList.length}题）</summary>
+        <summary data-kp-sim-summary="${esc(q.question_id)}">🔗 相似真题跳转（${simSumLabel}）</summary>
         <div class="inner-fold-body" data-kp-sim-list="${esc(q.question_id)}">
-          ${buildSimilarListHtml(simList)}
+          ${buildSimilarListHtml(simList, activeKp, simIncludeCross, q.question_id)}
         </div>
       </details>
     `;
@@ -4222,7 +4503,7 @@
             <div class="playbook-play-card">
               <div class="playbook-play-head">
                 <strong>${esc(titleTxt)}</strong>
-                ${np.freqTag ? `<span class="playbook-freq-badge">${esc(np.freqTag)}</span>` : ""}
+                ${renderPlayFreqBadgeHtml(np)}
                 <button type="button" class="btn btn-sm btn-ghost" data-jump-notes-ch="${esc(chapterId)}">📝 去笔记区看本章套路</button>
               </div>
               ${np.trigger ? `<div style="font-size:12.5px;color:#475569;margin-bottom:4px;"><strong>触发条件：</strong>${formatInlineMdLite(np.trigger)}</div>` : ""}
@@ -4245,7 +4526,7 @@
     return `
       ${parentBlock}
       ${kpSelectorHtml}
-      <div class="cpa-grid-2x2">
+      <div class="${anImgs.length ? "cpa-grid-2x2" : "cpa-grid-3"}">
         <details class="inner-fold">
           <summary>✅ 查看官方答案与分录</summary>
           <div class="inner-fold-body" data-ans-wrap="${esc(q.question_id)}">
@@ -4287,6 +4568,18 @@
     STATE.cpa.prac.l1 = v1;
     STATE.cpa.prac.l2 = v2;
     STATE.cpa.prac.l3 = v3;
+    if (source !== "prac-tree") {
+      const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
+      if (v3 !== "ALL" && treeKps[v3]) {
+        STATE.cpa.prac.ch = treeKps[v3].chapter_id || v2;
+        STATE.cpa.prac.sec = treeKps[v3].section_id || "ALL";
+        STATE.cpa.prac.kp = v3;
+      } else {
+        STATE.cpa.prac.ch = v2;
+        STATE.cpa.prac.sec = "ALL";
+        STATE.cpa.prac.kp = "ALL";
+      }
+    }
     STATE.cpa.prac.expTitle = "";
     STATE.cpa.prac.page = 1;
 
@@ -4339,6 +4632,7 @@
     d.yrMin = defRange.yrMin;
     d.yrMax = defRange.yrMax;
     d.standardsFilter = "all";
+    d.statMode = "primary";
     d.qtypes = ["单选", "多选", "计算分析", "综合"];
     d.abils = ["1级-了解", "2级-理解应用", "3级-综合实务"];
     d.page = 1;
@@ -4346,6 +4640,10 @@
     p.l1 = "ALL";
     p.l2 = "ALL";
     p.l3 = "ALL";
+    p.ch = "ALL";
+    p.sec = "ALL";
+    p.kp = "ALL";
+    p.includeCross = false;
     p.scope = defRange.scope;
     p.yrMin = defRange.yrMin;
     p.yrMax = defRange.yrMax;
@@ -4360,6 +4658,7 @@
     tb.l3 = "ALL";
     tb.sec = "ALL";
     tb.kw = "";
+    tb.includeCross = false;
     tb.statusFilter = "all";
     tb.expandAll = false;
     tb.page = 1;
@@ -4479,12 +4778,26 @@
               </div>
             </div>
             <div class="field-group">
-              <span class="field-label">统计口径</span>
-              <select id="cpa-d-metric">
+              <span class="field-label">${d.statMode === "freq" ? "度量指标（考频口径固定按命中频次）" : "度量指标"}</span>
+              <select id="cpa-d-metric" ${d.statMode === "freq" ? "disabled" : ""}>
                 ${["分值占比（按小问分拆）", "考点项数量占比"]
                   .map((m) => `<option value="${esc(m)}" ${d.metric === m ? "selected" : ""}>${esc(m)}</option>`)
                   .join("")}
               </select>
+            </div>
+          </div>
+          <div class="filter-grid">
+            <div class="field-group" style="grid-column: 1 / -1;">
+              <span class="field-label">统计口径切换</span>
+              <div class="chip-group">
+                <button type="button" class="chip chip-sm ${d.statMode !== "freq" ? "active" : ""}" data-cpa-dstat="primary">🎯 按主考点统计（分值闭合=试卷满分）</button>
+                <button type="button" class="chip chip-sm ${d.statMode === "freq" ? "active" : ""}" data-cpa-dstat="freq">📊 按考频统计（含综合/跨章命中）</button>
+              </div>
+              ${
+                d.statMode === "freq"
+                  ? `<div class="cpa-stat-note">ℹ️ 当前为「按考频统计」口径：多考点题会展开到全部关联知识点跨考点计频，真实反映考查频率（不同于闭合分值 100 分/卷）；底部原题透视同步召回主考点与综合/跨章联动题。</div>`
+                  : ""
+              }
             </div>
           </div>
           <div class="info-banner" style="margin:12px 0 0;">
@@ -4501,34 +4814,50 @@
       return;
     }
 
+    const isFreqMode = d.statMode === "freq";
+    const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
+    const dfWork = isFreqMode ? explodeCpaForFreq(dfF, tmaps) : dfF;
+
     const nPapers = new Set(dfF.map((q) => q.paper_id)).size;
     const sumPts = dfF.reduce((s, q) => s + q.points, 0);
     const l3Pts = dfF.filter((q) => q.ability_level === "3级-综合实务").reduce((s, q) => s + q.points, 0);
 
     if (d.dL1 && !tmaps.l1[d.dL1]) d.dL1 = d.dL2 = d.dL3 = null;
     if (d.dL2 && (!tmaps.l2[d.dL2] || tmaps.l2[d.dL2].l1_id !== d.dL1)) d.dL2 = d.dL3 = null;
-    if (d.dL3 && (!tmaps.l3[d.dL3] || tmaps.l3[d.dL3].l2_id !== d.dL2)) d.dL3 = null;
+    if (d.dL3) {
+      const validLegacyL3 = tmaps.l3[d.dL3] && tmaps.l3[d.dL3].l2_id === d.dL2;
+      const validTreeKp = treeKps[d.dL3] && treeKps[d.dL3].chapter_id === d.dL2;
+      if (isFreqMode ? !validTreeKp && !validLegacyL3 : !validLegacyL3) {
+        d.dL3 = null;
+      }
+    }
 
-    let dfCur = dfF;
+    let dfCur = dfWork;
     let grpIdCol = "l1_id";
     let grpNameCol = "l1_name";
     let nextLevel = "L1";
-    let chartTitle = "CPA《会计》六大板块结构占比（直接点击饼图扇区下钻）";
+    let chartTitle = isFreqMode
+      ? "CPA《会计》六大板块考频占比（含综合/跨章命中）"
+      : "CPA《会计》六大板块结构占比（直接点击饼图扇区下钻）";
     if (d.dL2) {
-      dfCur = dfF.filter((q) => q.l2_id === d.dL2);
-      grpIdCol = "l3_id";
-      grpNameCol = "l3_name";
+      dfCur = dfWork.filter((q) => q.l2_id === d.dL2);
+      grpIdCol = isFreqMode ? "_hit_kp_id" : "l3_id";
+      grpNameCol = isFreqMode ? "l3_name" : "l3_name";
       nextLevel = "L3";
-      chartTitle = `「${tmaps.l2[d.dL2].name}」细粒度考点占比（点击扇区锁定考点）`;
+      chartTitle = isFreqMode
+        ? `「${tmaps.l2[d.dL2].name}」知识点考频命中占比（含综合/跨章联动）`
+        : `「${tmaps.l2[d.dL2].name}」细粒度考点占比（点击扇区锁定考点）`;
     } else if (d.dL1) {
-      dfCur = dfF.filter((q) => q.l1_id === d.dL1);
+      dfCur = dfWork.filter((q) => q.l1_id === d.dL1);
       grpIdCol = "l2_id";
       grpNameCol = "l2_name";
       nextLevel = "L2";
-      chartTitle = `「${tmaps.l1[d.dL1].name}」下属教材章节占比（点击扇区下钻至细考点）`;
+      chartTitle = isFreqMode
+        ? `「${tmaps.l1[d.dL1].name}」下属章节考频占比（含综合/跨章命中）`
+        : `「${tmaps.l1[d.dL1].name}」下属教材章节占比（点击扇区下钻至细考点）`;
     }
 
-    const isPts = d.metric.startsWith("分值");
+    const isPts = !isFreqMode && d.metric.startsWith("分值");
     const valFn = (q) => (isPts ? q.points : 1.0);
 
     const aggMap = new Map();
@@ -4559,7 +4888,13 @@
     const crumbs = [{ label: "🌐 全部六大板块（L1）", lvl: 0 }];
     if (d.dL1) crumbs.push({ label: `📁 ${tmaps.l1[d.dL1].name}`, lvl: 1 });
     if (d.dL2) crumbs.push({ label: `📘 ${tmaps.l2[d.dL2].name}`, lvl: 2 });
-    if (d.dL3) crumbs.push({ label: `🎯 ${tmaps.l3[d.dL3].name}`, lvl: 3 });
+    if (d.dL3) {
+      const l3Label =
+        (tmaps.l3[d.dL3] && tmaps.l3[d.dL3].name) ||
+        (treeKps[d.dL3] && formatKpDisplayPath(treeKps[d.dL3])) ||
+        d.dL3;
+      crumbs.push({ label: `🎯 ${l3Label}`, lvl: 3 });
+    }
 
     let anchorHtml = "";
     if (d.dL2 && tmaps.l2[d.dL2]) {
@@ -4581,7 +4916,28 @@
       `;
     }
 
-    const dfDetail = d.dL3 ? dfCur.filter((q) => q.l3_id === d.dL3) : dfCur;
+    let dfDetailRaw = d.dL3
+      ? dfCur.filter((q) => (isFreqMode ? q._hit_kp_id === d.dL3 || q.l3_id === d.dL3 : q.l3_id === d.dL3))
+      : dfCur;
+    // Deduplicate bottom question list by question_id in freq mode while preserving whether primary hit exists
+    let dfDetail = dfDetailRaw;
+    const hitRoleByQid = {};
+    if (isFreqMode) {
+      const dedup = [];
+      const seenQ = new Set();
+      for (const row of dfDetailRaw) {
+        const qid = row.question_id;
+        const role = row._hit_role || "主考点";
+        if (!hitRoleByQid[qid] || role === "主考点") {
+          hitRoleByQid[qid] = role;
+        }
+        if (!seenQ.has(qid)) {
+          seenQ.add(qid);
+          dedup.push(row);
+        }
+      }
+      dfDetail = dedup;
+    }
     const dfSorted = sortQuestions(dfDetail, d.sort, CPA_DIFF_RANK, d.seed, (a, b) => a.global_qno - b.global_qno);
     const pSz = 8;
     const totPg = Math.max(1, Math.ceil(dfSorted.length / pSz));
@@ -4591,7 +4947,7 @@
     html += `
       <div class="kpi-grid">
         <div class="kpi-card"><div class="kpi-label">已选真题卷</div><div class="kpi-value">${nPapers} 套</div></div>
-        <div class="kpi-card"><div class="kpi-label">细粒度考点项（含主观小问）</div><div class="kpi-value">${dfF.length} 项</div></div>
+        <div class="kpi-card"><div class="kpi-label">${isFreqMode ? "展开命中总频次（源自 " + dfF.length + " 项）" : "细粒度考点项（含主观小问）"}</div><div class="kpi-value">${isFreqMode ? dfWork.length + " 次" : dfF.length + " 项"}</div></div>
         <div class="kpi-card"><div class="kpi-label">单卷平均筛选分值</div><div class="kpi-value">${(sumPts / Math.max(nPapers, 1)).toFixed(1)} 分</div></div>
         <div class="kpi-card"><div class="kpi-label">3级综合实务能力占比</div><div class="kpi-value">${((l3Pts / Math.max(sumPts, 1e-9)) * 100).toFixed(1)}%</div></div>
       </div>
@@ -4630,7 +4986,7 @@
                 ${renderSortTh("模块/考点（点击下钻）", "name", ts, "data-cpa-tsort")}
                 ${renderSortTh("占比%", "pct", ts, "data-cpa-tsort", "num-col")}
                 ${renderSortTh("分值", "pts", ts, "data-cpa-tsort", "num-col")}
-                ${renderSortTh("考点项数", "qCount", ts, "data-cpa-tsort", "num-col")}
+                ${renderSortTh(isFreqMode ? "命中频次" : "考点项数", "qCount", ts, "data-cpa-tsort", "num-col")}
               </tr></thead>
               <tbody>
                 ${tableRows
@@ -4646,7 +5002,11 @@
               </tbody>
             </table>
           </div>
-          <div class="q-meta">直接点击左侧环形图扇区或表格行即可下钻，点击表头可排序；计算分析题与综合题已按小问精准分拆，同一大题下各小问分值之和严格等于该大题官方总分。</div>
+          <div class="q-meta">${
+            isFreqMode
+              ? "当前为「按考频统计」口径：多考点题会展开到全部 kp_ids 跨考点计频，表中「命中频次」统计真实出现次数，不同于闭合分值。"
+              : "直接点击左侧环形图扇区或表格行即可下钻，点击表头可排序；计算分析题与综合题已按小问精准分拆，同一大题下各小问分值之和严格等于该大题官方总分。"
+          }</div>
         </div>
       </div>
 
@@ -4675,11 +5035,19 @@
         </div>
         <div>
           ${pageRows
-            .map(
-              (q) => `
+            .map((q) => {
+              const hitRole = isFreqMode ? hitRoleByQid[q.question_id] || "" : "";
+              const rolePill =
+                hitRole === "主考点"
+                  ? `<span class="sim-role-badge sim-role-pri">主考点</span>`
+                  : hitRole === "综合/跨章联动"
+                    ? `<span class="sim-role-badge sim-role-cross">综合/跨章联动</span>`
+                    : "";
+              return `
               <details class="q-expander">
                 <summary>
                   <span>${esc(formatCpaTitle(q, true))}</span>
+                  ${rolePill}
                   ${renderCpaBatchBadgeHtml(q)}
                 </summary>
                 <div class="q-expander-inner">
@@ -4688,8 +5056,8 @@
                   ${cpaCardExtrasHtml(q, tmaps, parentMap)}
                 </div>
               </details>
-            `
-            )
+            `;
+            })
             .join("")}
         </div>
       </div>
@@ -4713,9 +5081,11 @@
     } else {
       renderSunburstChart(
         "cpa-main-chart",
-        dfF,
+        dfWork,
         valFn,
-        "2026考纲 × 官方考试分析 × 教材30章 全景旭日图"
+        isFreqMode
+          ? "2026考纲 × 官方考试分析 × 教材30章 全景旭日图（考频口径）"
+          : "2026考纲 × 官方考试分析 × 教材30章 全景旭日图"
       );
     }
 
@@ -4816,6 +5186,17 @@
         d.metric = mEl.value;
         rerender();
       });
+    document.querySelectorAll("[data-cpa-dstat]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const nextMode = b.getAttribute("data-cpa-dstat") === "freq" ? "freq" : "primary";
+        if (d.statMode !== nextMode) {
+          d.statMode = nextMode;
+          d.dL3 = null;
+          d.page = 1;
+          rerender();
+        }
+      })
+    );
 
     document.querySelectorAll("[data-cpa-crumb]").forEach((b) =>
       b.addEventListener("click", () => {
@@ -4919,10 +5300,48 @@
     const objOnly = DATA.cpaData.questions.filter((q) => !q.is_sub_question);
     const dfParent = enrichCpaList(objOnly.concat(parentSubj), tmaps);
 
+    const useTree = hasCpaTextbookTree();
+    const treeChapters = useTree ? getCpaTreeChaptersSorted() : [];
+    const treeKps = (DATA.cpaTree && DATA.cpaTree.kps_by_id) || {};
+
+    let secCands = [];
+    let kpCands = [];
+    if (useTree) {
+      if (p.ch !== "ALL" && !treeChapters.some((c) => c.chapter_id === p.ch)) {
+        p.ch = "ALL";
+        p.sec = "ALL";
+        p.kp = "ALL";
+      }
+      const selectedChObj = p.ch !== "ALL" ? treeChapters.find((c) => c.chapter_id === p.ch) : null;
+      secCands = (selectedChObj ? selectedChObj.sections || [] : treeChapters.flatMap((c) => c.sections || []))
+        .slice()
+        .sort((a, b) => {
+          const ca = parseChapterNum(a.chapter_id || (a.section_id || "").split("-")[0], "");
+          const cb = parseChapterNum(b.chapter_id || (b.section_id || "").split("-")[0], "");
+          if (ca !== cb) return ca - cb;
+          return (
+            (Number(a.section_no) || parseSectionOrder(a.section_id, a.title)) -
+              (Number(b.section_no) || parseSectionOrder(b.section_id, b.title)) ||
+            compareNaturalId(a.section_id, b.section_id)
+          );
+        });
+      if (p.sec !== "ALL" && !secCands.some((s) => s.section_id === p.sec)) {
+        p.sec = "ALL";
+        p.kp = "ALL";
+      }
+      const selectedSecObj = p.sec !== "ALL" ? secCands.find((s) => s.section_id === p.sec) : null;
+      kpCands = (selectedSecObj ? selectedSecObj.kps || [] : secCands.flatMap((s) => s.kps || []))
+        .slice()
+        .sort((a, b) => compareNaturalId(a.kp_id, b.kp_id));
+      if (p.kp !== "ALL" && !kpCands.some((k) => k.kp_id === p.kp)) {
+        p.kp = "ALL";
+      }
+    }
+
     const l2Cands = (p.l1 === "ALL" ? tax.l2_units : tax.l2_units.filter((u) => u.l1_id === p.l1))
       .slice()
       .sort((a, b) => compareNaturalId(a.id, b.id));
-    if (p.l2 !== "ALL" && !l2Cands.some((u) => u.id === p.l2)) {
+    if (!useTree && p.l2 !== "ALL" && !l2Cands.some((u) => u.id === p.l2)) {
       p.l2 = "ALL";
       p.l3 = "ALL";
     }
@@ -4933,13 +5352,16 @@
     )
       .slice()
       .sort((a, b) => compareNaturalId(a.id, b.id));
-    if (p.l3 !== "ALL" && !l3Cands.some((t) => t.id === p.l3)) p.l3 = "ALL";
+    if (!useTree && p.l3 !== "ALL" && !l3Cands.some((t) => t.id === p.l3)) p.l3 = "ALL";
 
     const dfSrc = p.gran === "sub" ? dfSub : dfParent;
     const qtSet = new Set(p.qtypes);
     const matched = dfSrc.filter((q) => {
       if (!matchesCpaScopeAndStandards(q, p.scope, p.yrMin, p.yrMax, p.standardsFilter)) return false;
       if (!qtSet.has(q.qtype)) return false;
+      if (useTree) {
+        return matchesCpaTreeFilter(q, p.ch, p.sec, p.kp, Boolean(p.includeCross));
+      }
       if (p.l3 !== "ALL") return q.l3_id === p.l3;
       if (p.l2 !== "ALL") {
         if (q.l2_id === p.l2) return true;
@@ -4957,8 +5379,15 @@
     if (p.page > pTot) p.page = 1;
     const pageRows = filtered.slice((p.page - 1) * pSz, p.page * pSz);
 
-    const scopeName =
-      p.l3 !== "ALL"
+    const scopeName = useTree
+      ? p.kp !== "ALL"
+        ? formatKpDisplayPath(treeKps[p.kp] || p.kp)
+        : p.sec !== "ALL"
+          ? `${p.ch !== "ALL" ? p.ch + " " : ""}${(secCands.find((s) => s.section_id === p.sec) || {}).title || p.sec}`
+          : p.ch !== "ALL"
+            ? `${p.ch} ${(treeChapters.find((c) => c.chapter_id === p.ch) || {}).title || ""}`
+            : "全部章节"
+      : p.l3 !== "ALL"
         ? `${p.l3} ${(tmaps.l3[p.l3] || {}).name || ""}`
         : p.l2 !== "ALL"
           ? `${p.l2} ${(tmaps.l2[p.l2] || {}).name || ""}`
@@ -5021,6 +5450,43 @@
           </div>
 
           <div class="filter-grid">
+            ${
+              useTree
+                ? `
+            <div class="field-group">
+              <span class="field-label">第1层：教材章节（CH01–CH30）</span>
+              <select id="cpa-p-ch">
+                <option value="ALL">全部章节（30章）</option>
+                ${treeChapters.map((c) => `<option value="${esc(c.chapter_id)}" ${p.ch === c.chapter_id ? "selected" : ""}>${esc(c.chapter_id)} ${esc(_stripChPrefix(c.chapter_id, c.title))}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field-group">
+              <span class="field-label">第2层：教材小节</span>
+              <select id="cpa-p-sec">
+                <option value="ALL">全部小节</option>
+                ${secCands
+                  .map((s) => {
+                    const secChId = (s.section_id || "").split("-")[0];
+                    const lbl = p.ch === "ALL" && secChId ? `${secChId} › ${s.title}` : s.title;
+                    return `<option value="${esc(s.section_id)}" ${p.sec === s.section_id ? "selected" : ""}>${esc(lbl)}</option>`;
+                  })
+                  .join("")}
+              </select>
+            </div>
+            <div class="field-group">
+              <span class="field-label">第3层：核心知识点</span>
+              <select id="cpa-p-kp">
+                <option value="ALL">全部知识点</option>
+                ${kpCands
+                  .map((k) => {
+                    const lbl = p.sec === "ALL" ? formatKpDisplayPath(k) : `${k.title || k.kp_title || k.kp_id}`;
+                    return `<option value="${esc(k.kp_id)}" ${p.kp === k.kp_id ? "selected" : ""}>${esc(lbl)}</option>`;
+                  })
+                  .join("")}
+              </select>
+            </div>
+            `
+                : `
             <div class="field-group">
               <span class="field-label">第1层：六大板块</span>
               <select id="cpa-p-l1">
@@ -5042,6 +5508,8 @@
                 ${l3Cands.map((t) => `<option value="${esc(t.id)}" ${p.l3 === t.id ? "selected" : ""}>${esc(t.id)} ${esc(t.name)}</option>`).join("")}
               </select>
             </div>
+            `
+            }
             <div class="field-group">
               <span class="field-label">题目排序方式</span>
               <div style="display:flex;gap:6px;">
@@ -5060,9 +5528,13 @@
                   .join("")}
               </div>
             </div>
-            <div class="field-group" style="justify-content:flex-end;">
+            <div class="field-group" style="grid-column: span 2;">
+              <span class="field-label">考点命中口径（章/节/知识点三级均生效）</span>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <label class="check-label"><input type="checkbox" id="cpa-p-cross" ${p.includeCross ? "checked" : ""} /> 纳入跨章相关题</label>
+                <div class="chip-group">
+                  <button type="button" class="chip chip-sm ${!p.includeCross ? "active" : ""}" data-cpa-pcross="0">🎯 只看主考点</button>
+                  <button type="button" class="chip chip-sm ${p.includeCross ? "active" : ""}" data-cpa-pcross="1">🔗 含综合与跨章联动</button>
+                </div>
                 <button type="button" class="btn btn-sm btn-ghost" id="cpa-p-reset-filters">↺ 重置筛选</button>
               </div>
             </div>
@@ -5173,6 +5645,48 @@
         rerender();
       })
     );
+    bindVal("cpa-p-ch", (el) => {
+      const chVal = el.value;
+      p.ch = chVal;
+      p.sec = "ALL";
+      p.kp = "ALL";
+      const chObj = getCpaTreeChaptersSorted().find((c) => c.chapter_id === chVal);
+      syncCpaKnowledge(chObj ? chObj.block_id || "ALL" : "ALL", chVal, "ALL", "prac-tree");
+      rerender();
+    });
+    bindVal("cpa-p-sec", (el) => {
+      const secVal = el.value;
+      p.sec = secVal;
+      p.kp = "ALL";
+      if (secVal !== "ALL" && p.ch === "ALL") {
+        const chId = secVal.split("-")[0];
+        const chObj = getCpaTreeChaptersSorted().find((c) => c.chapter_id === chId);
+        if (chObj) {
+          p.ch = chId;
+          syncCpaKnowledge(chObj.block_id || "ALL", chId, "ALL", "prac-tree");
+        }
+      }
+      p.expTitle = "";
+      p.page = 1;
+      rerender();
+    });
+    bindVal("cpa-p-kp", (el) => {
+      const kpVal = el.value;
+      p.kp = kpVal;
+      if (kpVal !== "ALL") {
+        const kObj = ((DATA.cpaTree && DATA.cpaTree.kps_by_id) || {})[kpVal];
+        if (kObj) {
+          if (kObj.chapter_id && p.ch !== kObj.chapter_id) {
+            p.ch = kObj.chapter_id;
+            syncCpaKnowledge(kObj.block_id || "ALL", kObj.chapter_id, "ALL", "prac-tree");
+          }
+          if (kObj.section_id) p.sec = kObj.section_id;
+        }
+      }
+      p.expTitle = "";
+      p.page = 1;
+      rerender();
+    });
     bindVal("cpa-p-l1", (el) => {
       syncCpaKnowledge(el.value, "ALL", "ALL", "prac");
       rerender();
@@ -5229,11 +5743,16 @@
         rerender();
       })
     );
-    bindVal("cpa-p-cross", (el) => {
-      p.includeCross = el.checked;
-      p.page = 1;
-      rerender();
-    });
+    document.querySelectorAll("[data-cpa-pcross]").forEach((b) =>
+      b.addEventListener("click", () => {
+        const nextVal = b.getAttribute("data-cpa-pcross") === "1";
+        if (Boolean(p.includeCross) !== nextVal) {
+          p.includeCross = nextVal;
+          p.page = 1;
+          rerender();
+        }
+      })
+    );
 
     document.querySelectorAll("[data-role='status-filter-chips'] [data-status-code]").forEach((b) =>
       b.addEventListener("click", () => {
@@ -5345,7 +5864,7 @@
 
         const qsHtml = picked
           .map((q, idx) => {
-            const subTag = q.is_sub_question ? `·第(${q.sub_no})问` : "";
+            const subTag = q.is_sub_question && Number(q.sub_total) !== 1 ? `·第(${q.sub_no})问` : "";
             const hdr = `第 ${idx + 1} 题｜${q.year}年 ${q.qtype_full || q.qtype}第${q.sec_qno}题${subTag}（${fmtNum(q.points, 1)}分）`;
             return `<div class="print-item"><div class="print-item-meta">${esc(hdr)}</div><div class="print-item-text">${esc(q.stem)}</div></div>`;
           })
@@ -5357,7 +5876,8 @@
             `<div class="print-answers-start"><div class="print-header"><h2>${esc(title)} — 参考答案与分录</h2></div>` +
             picked
               .map((q, idx) => {
-                const hdr = `[第 ${idx + 1} 题答案] ${q.year}年 ${q.qtype}第${q.sec_qno}题`;
+                const subTag = q.is_sub_question && Number(q.sub_total) !== 1 ? `·第(${q.sub_no})问` : "";
+                const hdr = `[第 ${idx + 1} 题答案] ${q.year}年 ${q.qtype}第${q.sec_qno}题${subTag}`;
                 return `<div class="print-item"><div class="print-item-meta">${esc(hdr)}</div><div class="print-item-text">${esc(q.official_answer)}</div></div>`;
               })
               .join("") +
@@ -5628,33 +6148,60 @@
         const l3Name = (tmaps.l3[ex.l3_id] || {}).name || ex.l3_id;
         const pgs = ex.textbook_pages || [];
         const pSpan = pgs.length ? `p.${pgs[0]}–${pgs[pgs.length - 1]}` : "";
-        const hdr = `${ex.title} ｜ ${ex.chapter_id} ${ex.chapter_name}（${pSpan}）｜ ${ex.section} ｜ [${l3Name}]`;
-        const relIds = ex.related_question_ids || [];
+        const kpFull = ex.kp_id ? formatKpDisplayPath(ex.kp_id) : "";
+        const hdr = kpFull
+          ? `${ex.title} ｜ ${kpFull}${pSpan ? `（${pSpan}）` : ""}`
+          : `${ex.title} ｜ ${ex.chapter_id} ${ex.chapter_name}（${pSpan}）｜ ${ex.section} ｜ [${l3Name}]`;
+        const allRelIds = ex.related_question_ids || [];
+        const priRelIds = Array.isArray(ex.related_primary_question_ids)
+          ? ex.related_primary_question_ids
+          : allRelIds.filter((rqid) => qLookup[rqid] && ex.kp_id && qLookup[rqid].primary_kp_id === ex.kp_id);
+        const priSet = new Set(priRelIds);
+        const activeRelIds = tb.includeCross ? allRelIds : priRelIds;
+        const relCountLabel =
+          !tb.includeCross && allRelIds.length > priRelIds.length
+            ? `${activeRelIds.length}/${allRelIds.length}项`
+            : `${activeRelIds.length}项`;
         const autoOpen = Boolean(tb.expandAll);
         const lazyExImg = JSON.stringify([{ img: ex.img, caption: `${ex.title}（${ex.chapter_id} · ${pSpan}）` }]);
 
-        const relHtml =
-          relIds.length === 0
-            ? `<div class="q-meta">暂无直接关联的 2019–2023 真题。</div>`
-            : relIds
-                .map((rqid) => {
-                  const rq = qLookup[rqid];
-                  if (!rq) return "";
-                  const snippet = (rq.stem || "").length > 500 ? rq.stem.slice(0, 500) + "..." : rq.stem || "";
-                  return `<div style="margin-bottom:10px;"><strong>${esc(formatCpaTitle(rq, true))}</strong> <button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(rqid)}" data-jump-title="${esc(formatCpaTitle(rq, false))}">弹窗查看 →</button><div class="readable-text">${esc(snippet)}</div></div>`;
-                })
-                .join("");
+        const relToggleBar = allRelIds.length
+          ? `
+            <div class="chip-group" style="margin-bottom:8px;">
+              <button type="button" class="chip chip-sm ${!tb.includeCross ? "active" : ""}" data-cpa-tbcross="0">🎯 只看主考点（${priRelIds.length}）</button>
+              <button type="button" class="chip chip-sm ${tb.includeCross ? "active" : ""}" data-cpa-tbcross="1">🔗 含综合与跨章联动（${allRelIds.length}）</button>
+            </div>`
+          : "";
+
+        const relRowsHtml =
+          allRelIds.length === 0
+            ? `<div class="q-meta">暂无直接关联的历年真题。</div>`
+            : activeRelIds.length === 0
+              ? `<div class="q-meta">当前考点暂无「主考点」直接命中的历年真题。<button type="button" class="btn btn-sm btn-ghost" data-cpa-tbcross="1" style="margin-left:6px;">切换含综合与跨章联动（${allRelIds.length}题）</button></div>`
+              : activeRelIds
+                  .map((rqid) => {
+                    const rq = qLookup[rqid];
+                    if (!rq) return "";
+                    const isPri = priSet.has(rqid) || (ex.kp_id && rq.primary_kp_id === ex.kp_id);
+                    const roleBadge = isPri
+                      ? `<span class="sim-role-badge sim-role-pri">主考点</span>`
+                      : `<span class="sim-role-badge sim-role-cross">综合联动</span>`;
+                    const snippet = (rq.stem || "").length > 500 ? rq.stem.slice(0, 500) + "..." : rq.stem || "";
+                    return `<div style="margin-bottom:10px;"><strong>${esc(formatCpaTitle(rq, true))}</strong> ${roleBadge} <button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(rqid)}" data-jump-title="${esc(formatCpaTitle(rq, false))}">弹窗查看 →</button><div class="readable-text">${esc(snippet)}</div></div>`;
+                  })
+                  .join("");
+        const relHtml = `${relToggleBar}${relRowsHtml}`;
 
         return `
           <div class="q-card" data-cpa-exid="${esc(ex.example_id)}">
             <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(hdr)}</span></div>
             <details class="inner-fold" ${autoOpen ? "open" : ""} data-lazy-gallery data-lazy-items="${esc(lazyExImg)}">
-              <summary>📖 展开例题：原书高清截图（免OCR错字） ↔ OCR 清洗文本 ↔ 关联历年真题（${relIds.length}项）</summary>
+              <summary>📖 展开例题：原书高清截图（免OCR错字） ↔ OCR 清洗文本 ↔ 关联历年真题（${relCountLabel}）</summary>
               <div class="inner-fold-body" data-ex-card="${esc(ex.example_id)}">
                 <div class="card-tabs">
                   <button type="button" class="card-tab-btn active" data-ex-tab="img">🖼️ 原书高清截图（精准截尾无错字）</button>
                   <button type="button" class="card-tab-btn" data-ex-tab="txt">📝 OCR 清洗文本</button>
-                  <button type="button" class="card-tab-btn" data-ex-tab="rel">🔗 关联历年真题（${relIds.length}项）</button>
+                  <button type="button" class="card-tab-btn" data-ex-tab="rel">🔗 关联历年真题（${relCountLabel}）</button>
                 </div>
                 <div data-ex-panel="img">
                   <div class="lazy-slot"><div class="q-meta">正在加载例题原书高清截图...</div></div>
@@ -5886,6 +6433,37 @@
           });
         })
       );
+    });
+    document.querySelectorAll("[data-cpa-tbcross]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextVal = btn.getAttribute("data-cpa-tbcross") === "1";
+        if (Boolean(tb.includeCross) === nextVal) return;
+        const bodyEl = document.getElementById("cpa-tab-body");
+        const scrollY = window.scrollY;
+        const openSnap = snapshotOpenDetailsState(bodyEl, "data-cpa-exid");
+        const activeTabs = {};
+        if (bodyEl) {
+          bodyEl.querySelectorAll(".q-card[data-cpa-exid]").forEach((c) => {
+            const exid = c.getAttribute("data-cpa-exid");
+            const activeBtn = c.querySelector("[data-ex-tab].active");
+            if (exid && activeBtn) activeTabs[exid] = activeBtn.getAttribute("data-ex-tab");
+          });
+        }
+        tb.includeCross = nextVal;
+        rerender();
+        restoreOpenDetailsState(bodyEl, "data-cpa-exid", openSnap);
+        if (bodyEl) {
+          for (const [exid, tName] of Object.entries(activeTabs)) {
+            const card = bodyEl.querySelector(`.q-card[data-cpa-exid="${CSS.escape(exid)}"]`);
+            if (!card) continue;
+            card.querySelectorAll("[data-ex-tab]").forEach((x) => x.classList.toggle("active", x.getAttribute("data-ex-tab") === tName));
+            card.querySelectorAll("[data-ex-panel]").forEach((pn) => {
+              pn.hidden = pn.getAttribute("data-ex-panel") !== tName;
+            });
+          }
+        }
+        window.scrollTo(0, scrollY);
+      });
     });
   }
 
@@ -6690,8 +7268,12 @@
                 const pitfallsHtml = np.pitfalls.length
                   ? `<ul class="playbook-traps">${np.pitfalls.map((tr) => `<li>⚠️ ${formatInlineMdLite(stripLeadingWarn(tr))}</li>`).join("")}</ul>`
                   : "";
+                const priAttr = Array.isArray(np.primaryQids)
+                  ? ` data-jump-primary-qids="${esc(np.primaryQids.join(","))}"`
+                  : "";
+                const chAttr = resolvedChId ? ` data-jump-pb-ch="${esc(resolvedChId)}"` : "";
                 const jumpBtn = np.qids.length
-                  ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(np.qids.join(","))}" data-jump-title="${esc(titleTxt)}">🚀 关联真题 (${np.qids.length}题)</button>`
+                  ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-qids="${esc(np.qids.join(","))}" data-jump-title="${esc(titleTxt)}"${priAttr}${chAttr}>🚀 关联真题 (${np.qids.length}题)</button>`
                   : "";
                 const editBtn = resolvedChId
                   ? `<button type="button" class="btn btn-sm btn-ghost pb-edit-btn" data-pb-edit-play="${esc(np.id)}" data-pb-stage="${esc(stg.stage_id || "")}" data-pb-ch="${esc(resolvedChId)}">✏️ 编辑</button>`
@@ -6700,7 +7282,7 @@
                   <div class="playbook-play-card">
                     <div class="playbook-play-head">
                       <strong>${esc(titleTxt)}</strong>
-                      ${np.freqTag ? `<span class="playbook-freq-badge">${esc(np.freqTag)}</span>` : ""}
+                      ${renderPlayFreqBadgeHtml(np)}
                       ${jumpBtn}
                       ${editBtn}
                     </div>
@@ -6894,7 +7476,7 @@
                     <div class="playbook-play-head space-between">
                       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                         <strong>${esc(titleTxt)}</strong>
-                        ${np.freqTag ? `<span class="playbook-freq-badge">${esc(np.freqTag)}</span>` : ""}
+                        ${renderPlayFreqBadgeHtml(np)}
                         <span class="muted" style="font-size:12px;">[${esc(stageTitle)}]</span>
                       </div>
                       <span class="muted" style="font-size:12px;">${statusTxt}</span>
@@ -7668,8 +8250,10 @@
     syncCpaSharedFilters({ scope: nextScope, yrMin: nextYrMin, yrMax: nextYrMax, standardsFilter: nextStd, qtypes: nextQtypes });
 
     const qtSet = new Set(p.qtypes);
+    const useTree = hasCpaTextbookTree();
     const filtered = dfAll.filter((q) => {
       if (!matchesCpaScopeAndStandards(q, p.scope, p.yrMin, p.yrMax, p.standardsFilter) || !qtSet.has(q.qtype)) return false;
+      if (useTree) return matchesCpaTreeFilter(q, p.ch, p.sec, p.kp, Boolean(p.includeCross));
       if (p.l1 !== "ALL" && q.l1_id !== p.l1) return false;
       if (p.l2 !== "ALL" && !(q.l2_id === p.l2 || (p.includeCross && (q.cross_chapters || []).includes(p.l2)))) return false;
       if (p.l3 !== "ALL" && q.l3_id !== p.l3) return false;
@@ -7690,10 +8274,11 @@
         setTimeout(() => card.classList.remove("q-card-highlight"), 2600);
       }
     });
-    showToast(`🎯 已定位至「${targetQ.l2_short || targetQ.l2_id} › ${targetQ.l3_name || targetQ.l3_id}」`);
+    const toastPath = (targetQ.primary_kp_id && formatKpDisplayPath(targetQ.primary_kp_id)) || `${targetQ.l2_short || targetQ.l2_id} › ${targetQ.l3_name || targetQ.l3_id}`;
+    showToast(`🎯 已定位至「${toastPath}」`);
   }
 
-  function openQuestionModal(qids, title) {
+  function openQuestionModal(qids, title, opts = {}) {
     const modal = document.getElementById("question-modal");
     const ttlEl = document.getElementById("qmodal-title");
     const subEl = document.getElementById("qmodal-sub");
@@ -7711,15 +8296,30 @@
     const qLookup = {};
     for (const q of enrichCpaList(DATA.cpaData.questions || [], tmaps)) qLookup[q.question_id] = q;
 
+    const hasExplicitPri = Array.isArray(opts.primaryQids);
+    const pbChId = opts.chapterId || "";
+    const showFilterBar = Boolean(opts.isPlaybookModal || hasExplicitPri);
+
     if (ttlEl) ttlEl.textContent = title || "真题精准直达";
     if (subEl) subEl.textContent = `原位弹窗精览（点击右上角或卡片按钮可全屏定位至分层分类主考点）`;
-    STATE.cpa._lastModal = { qids, title };
+    STATE.cpa._lastModal = { qids, title, opts };
     const stuBtn = document.getElementById("qmodal-stu-toggle");
     if (stuBtn) {
       stuBtn.textContent = STATE.cpa.qmodalStuMode ? "🧑‍🎓 刷题模式" : "🧑‍🏫 教师模式";
     }
 
-    const matched = idList.map((id) => qLookup[id]).filter(Boolean);
+    const allMatched = idList.map((id) => qLookup[id]).filter(Boolean);
+    const priIdSet = hasExplicitPri ? new Set(opts.primaryQids) : null;
+    const priMatched = showFilterBar
+      ? priIdSet
+        ? allMatched.filter((q) => priIdSet.has(q.question_id))
+        : pbChId
+          ? allMatched.filter((q) => (q.chapter_id || q.l2_id) === pbChId)
+          : allMatched
+      : allMatched;
+    const includeCross = Boolean(STATE.cpa.modalIncludeCross);
+    const matched = showFilterBar ? (includeCross ? allMatched : priMatched) : allMatched;
+
     if (fsBtn) {
       if (matched.length) {
         fsBtn.classList.remove("hidden");
@@ -7729,34 +8329,62 @@
       }
     }
 
-    if (!matched.length) {
+    const filterBarHtml = showFilterBar && allMatched.length
+      ? `
+        <div class="cpa-qmodal-filterbar">
+          <div class="chip-group">
+            <button type="button" class="chip chip-sm ${!includeCross ? "active" : ""}" data-qmodal-cross="0">🎯 只看主考点（${priMatched.length}）</button>
+            <button type="button" class="chip chip-sm ${includeCross ? "active" : ""}" data-qmodal-cross="1">🔗 含综合与跨章联动（${allMatched.length}）</button>
+          </div>
+          <span class="muted" style="font-size:12px;">${!includeCross ? "当前仅展示主考点命中题" : "当前展示全部命中题（含综合/跨章联动）"}</span>
+        </div>`
+      : "";
+
+    if (!allMatched.length) {
       bodyEl.innerHTML = `<p class="muted">未找到对应的真题记录（${esc(idList.join(", "))}）。</p>`;
+    } else if (!matched.length) {
+      bodyEl.innerHTML = `
+        ${filterBarHtml}
+        <div class="empty-state">
+          当前套路暂无「主考点」直接命中的真题。
+          <div style="margin-top:10px;">
+            <button type="button" class="btn btn-sm btn-primary" data-qmodal-cross="1">🔗 一键切换「含综合与跨章联动」查看全部 ${allMatched.length} 道命中题</button>
+          </div>
+        </div>`;
     } else {
-      bodyEl.innerHTML = matched
-        .map((q) => {
-          const curSt = PROGRESS.cpa[q.question_id] || "未练习";
-          const extras = cpaCardExtrasHtml(q, tmaps, parentMap, STATE.cpa.qmodalStuMode ? "stu" : "coach");
-          const bodyHtml = STATE.cpa.qmodalStuMode
-            ? `
-              ${buildCompactHintBarHtml(q, tmaps)}
-              <details class="inner-fold">
-                <summary>🔍 做完后展开答案、详解原页与教材归属</summary>
-                <div class="inner-fold-body">${extras}</div>
-              </details>`
-            : extras;
-          return `
-            <div class="q-card" data-cpa-qid="${esc(q.question_id)}" style="margin-bottom:14px;">
-              <div class="q-header" style="justify-content:space-between;">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span> ${renderCpaBatchBadgeHtml(q)}</div>
-                <button type="button" class="btn btn-sm btn-ghost" data-fullscreen-qid="${esc(q.question_id)}">⛶ 全屏定位至分层分类</button>
-              </div>
-              ${renderCpaStandardsBannerHtml(q)}
-              ${renderAnnotatableCpaStemHtml(q.question_id, q.stem, q.qtype)}
-              ${bodyHtml}
-              ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
-            </div>`;
-        })
-        .join("");
+      bodyEl.innerHTML =
+        filterBarHtml +
+        matched
+          .map((q) => {
+            const curSt = PROGRESS.cpa[q.question_id] || "未练习";
+            const isPri = priIdSet ? priIdSet.has(q.question_id) : pbChId ? (q.chapter_id || q.l2_id) === pbChId : true;
+            const roleBadge = showFilterBar
+              ? isPri
+                ? `<span class="sim-role-badge sim-role-pri">主考点</span>`
+                : `<span class="sim-role-badge sim-role-cross">综合联动</span>`
+              : "";
+            const extras = cpaCardExtrasHtml(q, tmaps, parentMap, STATE.cpa.qmodalStuMode ? "stu" : "coach");
+            const bodyHtml = STATE.cpa.qmodalStuMode
+              ? `
+                ${buildCompactHintBarHtml(q, tmaps)}
+                <details class="inner-fold">
+                  <summary>🔍 做完后展开答案、详解原页与教材归属</summary>
+                  <div class="inner-fold-body">${extras}</div>
+                </details>`
+              : extras;
+            return `
+              <div class="q-card" data-cpa-qid="${esc(q.question_id)}" style="margin-bottom:14px;">
+                <div class="q-header" style="justify-content:space-between;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${statusBadgeHtml(curSt)} <span>${esc(formatCpaTitle(q, true))}</span> ${roleBadge} ${renderCpaBatchBadgeHtml(q)}</div>
+                  <button type="button" class="btn btn-sm btn-ghost" data-fullscreen-qid="${esc(q.question_id)}">⛶ 全屏定位至分层分类</button>
+                </div>
+                ${renderCpaStandardsBannerHtml(q)}
+                ${renderAnnotatableCpaStemHtml(q.question_id, q.stem, q.qtype)}
+                ${bodyHtml}
+                ${buildStatusButtonsHtml(q.question_id, PROGRESS.cpa)}
+              </div>`;
+          })
+          .join("");
       enhanceSearchableSelects(bodyEl);
       const bindModalStatusBtns = () => {
         bodyEl.querySelectorAll(".status-actions [data-set-status]").forEach((b) => {
@@ -7774,6 +8402,12 @@
       };
       bindModalStatusBtns();
     }
+    bodyEl.querySelectorAll("[data-qmodal-cross]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        STATE.cpa.modalIncludeCross = btn.getAttribute("data-qmodal-cross") === "1";
+        openQuestionModal(qids, title, opts);
+      });
+    });
     modal.classList.remove("hidden");
   }
 
@@ -7864,9 +8498,44 @@
         jumpToCpaPracticeQuestion(fsBtn.getAttribute("data-fullscreen-qid"));
         return;
       }
+      const simCrossBtn = e.target.closest("[data-sim-cross-qid]");
+      if (simCrossBtn && DATA.cpaData) {
+        const qid = simCrossBtn.getAttribute("data-sim-cross-qid");
+        const nextCross = simCrossBtn.getAttribute("data-sim-cross") === "1";
+        if (!STATE.cpa.simCrossByQid) STATE.cpa.simCrossByQid = {};
+        STATE.cpa.simCrossByQid[qid] = nextCross;
+        const q = (DATA.cpaData.questions || []).find((x) => x.question_id === qid);
+        if (q) {
+          const scopeRoot = simCrossBtn.closest(".q-card") || simCrossBtn.closest(".q-expander") || document;
+          const kpSelEl = scopeRoot.querySelector(`[data-kp-select="${CSS.escape(qid)}"]`);
+          const idx = kpSelEl ? Number(kpSelEl.value) || 0 : 0;
+          const kps = getEffectiveCpaKps(q);
+          const kp = kps[idx] || kps[0];
+          const simList = kp && kp.similar_questions && kp.similar_questions.length ? kp.similar_questions : q.similar_questions || [];
+          const counts = filterSimListForMode(simList, kp, nextCross);
+          const lbl = !nextCross && counts.annotated.length > counts.shown.length
+            ? `${counts.shown.length}/${counts.annotated.length}题`
+            : `${counts.shown.length}题`;
+          const simSum = scopeRoot.querySelector(`[data-kp-sim-summary="${CSS.escape(qid)}"]`);
+          if (simSum) simSum.textContent = `🔗 相似真题跳转（${lbl}）`;
+          const simBox = scopeRoot.querySelector(`[data-kp-sim-list="${CSS.escape(qid)}"]`);
+          if (simBox) simBox.innerHTML = buildSimilarListHtml(simList, kp, nextCross, qid);
+        }
+        return;
+      }
       const jumpBtn = e.target.closest("[data-jump-qids]");
       if (jumpBtn) {
-        openQuestionModal(jumpBtn.getAttribute("data-jump-qids"), jumpBtn.getAttribute("data-jump-title"));
+        const opts = {};
+        if (jumpBtn.hasAttribute("data-jump-primary-qids")) {
+          const rawPri = jumpBtn.getAttribute("data-jump-primary-qids") || "";
+          opts.primaryQids = rawPri ? rawPri.split(",").map((s) => s.trim()).filter(Boolean) : [];
+          opts.isPlaybookModal = true;
+        }
+        if (jumpBtn.hasAttribute("data-jump-pb-ch")) {
+          opts.chapterId = jumpBtn.getAttribute("data-jump-pb-ch") || "";
+          opts.isPlaybookModal = true;
+        }
+        openQuestionModal(jumpBtn.getAttribute("data-jump-qids"), jumpBtn.getAttribute("data-jump-title"), opts);
         return;
       }
       const jumpNotesBtn = e.target.closest("[data-jump-notes-ch]");
@@ -8101,10 +8770,15 @@
             : `<div class="q-meta">可翻看下方 2026 官方教材原页：</div>`;
         }
         const simList = kp.similar_questions && kp.similar_questions.length ? kp.similar_questions : q.similar_questions || [];
+        const simCross = Boolean(STATE.cpa.simCrossByQid && STATE.cpa.simCrossByQid[qid]);
+        const simCounts = filterSimListForMode(simList, kp, simCross);
+        const simSumLbl = !simCross && simCounts.annotated.length > simCounts.shown.length
+          ? `${simCounts.shown.length}/${simCounts.annotated.length}题`
+          : `${simCounts.shown.length}题`;
         const simSum = document.querySelector(`[data-kp-sim-summary="${CSS.escape(qid)}"]`);
-        if (simSum) simSum.textContent = `🔗 相似真题跳转（${simList.length}题）`;
+        if (simSum) simSum.textContent = `🔗 相似真题跳转（${simSumLbl}）`;
         const simBox = document.querySelector(`[data-kp-sim-list="${CSS.escape(qid)}"]`);
-        if (simBox) simBox.innerHTML = buildSimilarListHtml(simList);
+        if (simBox) simBox.innerHTML = buildSimilarListHtml(simList, kp, simCross, qid);
 
         const secList = document.querySelector(`[data-ov-sec-list="${CSS.escape(qid)}"]`);
         if (secList) {
@@ -8249,7 +8923,7 @@
     document.getElementById("qmodal-stu-toggle")?.addEventListener("click", () => {
       STATE.cpa.qmodalStuMode = !STATE.cpa.qmodalStuMode;
       const last = STATE.cpa._lastModal;
-      if (last) openQuestionModal(last.qids, last.title);
+      if (last) openQuestionModal(last.qids, last.title, last.opts || {});
     });
 
     document.getElementById("btn-personal-data")?.addEventListener("click", openPersonalDataModal);
