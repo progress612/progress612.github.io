@@ -120,7 +120,7 @@
   const CHARTS = new Map();
 
   const STATE = {
-    subject: location.hash === "#gk" ? "gk" : "cpa",
+    subject: location.hash === "#ial" ? "ial" : location.hash === "#gk" ? "gk" : "cpa",
     gk: {
       tab: "dash",
       dash: {
@@ -1884,6 +1884,51 @@
   // Lazy Hydration inside <details> (Scan galleries, Textbook Browser, Ex)
   // -------------------------------------------------------------------------
 
+  let exampleLayers;
+  async function enableExampleCopy(card, image) {
+    const ex = DATA.cpaExamples.examples.find(x => x.example_id === card.dataset.exCard);
+    if (!ex || !image) return;
+    const button = card.querySelector("[data-copy-example]");
+    button.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(ex.text);
+        button.textContent = "已复制全文";
+      } catch {
+        const fallback = card.querySelector("[data-copy-fallback]");
+        fallback.open = true;
+        const range = document.createRange();
+        range.selectNodeContents(fallback.querySelector(".readable-text"));
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        button.textContent = "已选中，请手动复制";
+      }
+    };
+    const layer = await (exampleLayers ??= fetchJsonChecked("./data/cpa_example_layers.json").catch(() => ({})));
+    const coords = layer[ex.example_id];
+    const fallback = card.querySelector("[data-copy-fallback]");
+    try { await image.decode(); } catch { fallback.open = true; return; }
+    if (!coords || coords[0] !== image.naturalWidth || coords[1] !== image.naturalHeight || !coords[2].length) {
+      fallback.open = true;
+      return;
+    }
+    const [w,h,rows] = coords;
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "position:relative;width:100%";
+    image.replaceWith(wrap);
+    image.style.cssText = "width:100%;user-select:none";
+    image.draggable = false;
+    wrap.append(image);
+    const text = Array.from(ex.text);
+    const lines = rows.map(([a,b,x,y,width,height]) =>
+      `<text x="${x}" y="${y+height*.83}" font-size="${height*.88}" textLength="${width}" lengthAdjust="spacingAndGlyphs">${esc(text.slice(a,b).join(""))}</text>`
+    ).join("");
+    wrap.insertAdjacentHTML("beforeend", `<svg class="cpa-copy" viewBox="0 0 ${w} ${h}" style="position:absolute;inset:0;width:100%;height:100%;fill:transparent;cursor:text;user-select:text">${lines}</svg>`);
+    const zoom = card.querySelector("[data-zoom-example]");
+    zoom.hidden = false;
+    zoom.onclick = () => openLightbox(image.src, image.alt);
+  }
+
   function hydrateScanGallery(detailsEl) {
     if (detailsEl.dataset.loaded === "1") return;
     detailsEl.dataset.loaded = "1";
@@ -1910,6 +1955,8 @@
         `;
       })
       .join("")}</div>`;
+    const card = detailsEl.querySelector("[data-ex-card]");
+    if (card) enableExampleCopy(card, slot.querySelector("img"));
   }
 
   function hydratePageBrowser(detailsEl) {
@@ -4115,15 +4162,15 @@
 
   function formatCpaTitle(q, includeTags) {
     const isMultiSub = Boolean(q.is_sub_question) && Number(q.sub_total) !== 1;
-    const subTag = isMultiSub ? `·第(${q.sub_no})问` : "";
+    const subTag = isMultiSub ? `·第（${q.sub_no}）问` : "";
     const ptsTag =
       `${fmtNum(q.points, 1)}分` +
       (isMultiSub && q.parent_points ? ` / 母题${fmtNum(q.parent_points, 1)}分` : "");
     const rawSet = q.is_official_core === false && q.set_label ? String(q.set_label).trim() : "";
     const yearTag = rawSet
       ? rawSet.startsWith(`${q.year}年`)
-        ? rawSet
-        : `${q.year}年(${rawSet})`
+        ? rawSet.replaceAll("(", "（").replaceAll(")", "）")
+        : `${q.year}年（${rawSet}）`
       : `${q.year}年`;
     const base = `${yearTag} ${q.qtype}第${q.sec_qno}题${subTag}（${ptsTag}）`;
     if (includeTags) {
@@ -5864,7 +5911,7 @@
 
         const qsHtml = picked
           .map((q, idx) => {
-            const subTag = q.is_sub_question && Number(q.sub_total) !== 1 ? `·第(${q.sub_no})问` : "";
+            const subTag = q.is_sub_question && Number(q.sub_total) !== 1 ? `·第（${q.sub_no}）问` : "";
             const hdr = `第 ${idx + 1} 题｜${q.year}年 ${q.qtype_full || q.qtype}第${q.sec_qno}题${subTag}（${fmtNum(q.points, 1)}分）`;
             return `<div class="print-item"><div class="print-item-meta">${esc(hdr)}</div><div class="print-item-text">${esc(q.stem)}</div></div>`;
           })
@@ -5876,7 +5923,7 @@
             `<div class="print-answers-start"><div class="print-header"><h2>${esc(title)} — 参考答案与分录</h2></div>` +
             picked
               .map((q, idx) => {
-                const subTag = q.is_sub_question && Number(q.sub_total) !== 1 ? `·第(${q.sub_no})问` : "";
+                const subTag = q.is_sub_question && Number(q.sub_total) !== 1 ? `·第（${q.sub_no}）问` : "";
                 const hdr = `[第 ${idx + 1} 题答案] ${q.year}年 ${q.qtype}第${q.sec_qno}题${subTag}`;
                 return `<div class="print-item"><div class="print-item-meta">${esc(hdr)}</div><div class="print-item-text">${esc(q.official_answer)}</div></div>`;
               })
@@ -6196,18 +6243,20 @@
           <div class="q-card" data-cpa-exid="${esc(ex.example_id)}">
             <div class="q-header">${statusBadgeHtml(curSt)} <span>${esc(hdr)}</span></div>
             <details class="inner-fold" ${autoOpen ? "open" : ""} data-lazy-gallery data-lazy-items="${esc(lazyExImg)}">
-              <summary>📖 展开例题：原书高清截图（免OCR错字） ↔ OCR 清洗文本 ↔ 关联历年真题（${relCountLabel}）</summary>
+              <summary>📖 展开例题：可选字原图 ↔ 关联历年真题（${relCountLabel}）</summary>
               <div class="inner-fold-body" data-ex-card="${esc(ex.example_id)}">
                 <div class="card-tabs">
-                  <button type="button" class="card-tab-btn active" data-ex-tab="img">🖼️ 原书高清截图（精准截尾无错字）</button>
-                  <button type="button" class="card-tab-btn" data-ex-tab="txt">📝 OCR 清洗文本</button>
+                  <button type="button" class="card-tab-btn active" data-ex-tab="img">🖼️ 原书例题 · 可选字</button>
                   <button type="button" class="card-tab-btn" data-ex-tab="rel">🔗 关联历年真题（${relCountLabel}）</button>
                 </div>
                 <div data-ex-panel="img">
+                  <button type="button" class="btn btn-sm btn-ghost" data-copy-example>复制全文</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-zoom-example hidden>放大原图</button>
+                  <span class="q-meta">拖选文字即可复制，数字请以原图为准。</span>
                   <div class="lazy-slot"><div class="q-meta">正在加载例题原书高清截图...</div></div>
-                </div>
-                <div data-ex-panel="txt" hidden>
-                  <div class="readable-text">${esc(ex.text)}</div>
+                  <details data-copy-fallback><summary>查看 OCR 清洗全文</summary>
+                    <div class="readable-text">${esc(ex.text)}</div>
+                  </details>
                 </div>
                 <div data-ex-panel="rel" hidden>
                   ${relHtml}
@@ -6560,11 +6609,21 @@
     });
     const gkRoot = document.getElementById("gk-root");
     const cpaRoot = document.getElementById("cpa-root");
+    const ialRoot = document.getElementById("ial-root");
+    ialRoot.hidden = subj !== "ial";
     gkRoot.hidden = subj !== "gk";
     cpaRoot.hidden = subj !== "cpa";
 
     try {
+      document.getElementById("loading-banner").hidden = true;
+      if (subj === "ial") {
+        document.getElementById("subject-caption").textContent =
+          "依据 Edexcel IAL Accounting 官方考纲 × Unit 1 与 Unit 2 ｜ 67 套试卷 · 402 道大题 · 53 份考官报告 · 15 个考纲主题";
+        if (!ialRoot.hasAttribute("src")) ialRoot.src = "./ial/index.html";
+        return;
+      }
       await ensureSubjectData(subj);
+      if (STATE.subject !== subj) return;
       updateSubjectCaption();
       if (subj === "gk") renderGaokao();
       else renderCpa();
@@ -8440,7 +8499,23 @@
   }
 
   function bindGlobalEvents() {
+    window.bindIalBackup?.(STORAGE_KEYS, PROGRESS, USER_DATA, ERROR_LAYER_META, DASHBOARD_VERSION);
     window.__gteduToast = showToast;
+    const frame = document.getElementById("ial-root");
+    window.addEventListener("message", (event) => {
+      if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
+      const data = event.data;
+      if (data?.type === "ial-height" && Number.isFinite(data.height) && data.height > 0) {
+        frame.style.height = Math.ceil(data.height) + "px";
+      }
+      if (data?.type === "ial-tab" && !frame.hidden) window.scrollTo(0, 0);
+      if (data?.type === "ial-notice" && !frame.hidden) showToast(data.message);
+    });
+    window.addEventListener("storage", event => {
+      if (event.key !== STORAGE_KEYS.backupMeta) return;
+      USER_DATA.backupMeta = loadStorageMap(STORAGE_KEYS.backupMeta);
+      updatePersonalDataBadge();
+    });
 
     document.querySelectorAll(".seg-btn").forEach((b) => {
       b.addEventListener("click", () => switchSubject(b.getAttribute("data-subject")));
