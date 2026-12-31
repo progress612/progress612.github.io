@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; img-src 'self' data: blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' blob: data:; object-src 'none'; form-action 'none'"
+  />
+  <link rel="icon" href="data:," /><title>Edexcel 会计 · GT EDU</title
+  ><link rel="stylesheet" href="ial.css" />
+  <body>
+    <header hidden>
+      <a href="../#ial" id="back">← GT EDU 应试看板</a>
+      <h1>🌍 Edexcel 国际 A Level 会计</h1>
+    </header>
+    <nav aria-label="会计功能"></nav>
+    <div id="load" hidden>
+      <b>📂 本机资料</b>
+      <button id="choose-folder">选择现有目录</button>
+      <input type="file" webkitdirectory multiple id="folder" hidden />
+      <button id="choose-pack">加载标准包</button>
+      <input type="file" id="pack" accept=".zip" hidden />
+      <small id="info">查看原卷、教材或样卷时再加载，文件仅在本机读取。</small>
+    </div>
+    <details id="filter-panel" open>
+      <summary>🔍 <span id="filter-title">考情筛选</span></summary>
+      <section id="filters"></section>
+    </details>
+    <div id="status" role="status"></div>
+    <main></main>
+    <article></article>
+    <script src="fflate.js"></script>
+    <script type="module" src="ial.js"></script>
+  </body>
+</html>
